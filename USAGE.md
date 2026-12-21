@@ -302,4 +302,7 @@ curl -i -b cookies.txt -X POST -H 'Content-Type: application/json' \
   tests exercise real aria2 for HTTP downloads; full swarm downloads depend on
   tracker/peer availability and are best verified manually.
 - **Uploads** (`.torrent`/`.metalink`) are limited to 10 MB each and stored under
-  generated names in `/config/uploads`.
+  generated names in `/config/uploads`. A metalink that lists more than one file
+  is treated as its first file only (one job = one aria2 download); any extra
+  aria2 downloads created from the same metalink are removed immediately and a
+  warning is logged.

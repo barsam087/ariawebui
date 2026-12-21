@@ -328,6 +328,77 @@ async fn real_aria2_pause_resume_stops_progress_and_cancel_cleans_gid() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_aria2_metalink_add_returns_array_and_completes() {
+    if !aria2c_available() {
+        eprintln!(
+            "skipping real_aria2_metalink_add_returns_array_and_completes: aria2c not on PATH"
+        );
+        return;
+    }
+    let server = FileServer::start(SlowSpec {
+        chunks: 4,
+        delay_ms: 5,
+    })
+    .await;
+    let fx = start_fixture().await;
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<metalink xmlns="urn:ietf:params:xml:ns:metalink">
+  <file name="meta-file.bin">
+    <size>{FAST_SIZE}</size>
+    <url>{}</url>
+  </file>
+</metalink>"#,
+        server.url("/m-target.bin")
+    );
+    let job = job_service::create_job(
+        &fx.state,
+        NewJob {
+            kind: Kind::Metalink,
+            uris: None,
+            dir: "meta".into(),
+            options: Default::default(),
+            scheduled_at: None,
+            repeat: None,
+            timezone: None,
+            upload: Some(job_service::Upload {
+                filename: "m.metalink".into(),
+                bytes: xml.into_bytes(),
+            }),
+        },
+    )
+    .expect("create metalink job");
+    assert_eq!(job.status, Status::Queued);
+    // aria2.addMetalink answers with an array of GIDs; dispatch must still work.
+    dispatcher::dispatch_loop(&fx.state).await;
+    let dispatched = db_job(&fx.state, &job.id);
+    assert_eq!(dispatched.status, Status::Downloading);
+    assert!(
+        dispatched.aria2_gid.is_some(),
+        "metalink dispatch must record a GID"
+    );
+    let done = poll_until(
+        &fx.state,
+        &job.id,
+        "metalink download completion",
+        Duration::from_secs(20),
+        |j| j.status == Status::Completed,
+    )
+    .await;
+    assert_eq!(done.completed_length, FAST_SIZE as u64);
+    assert_eq!(done.name.as_deref(), Some("meta-file.bin"));
+    let file = fx
+        .state
+        .config
+        .download_dir
+        .join("meta")
+        .join("meta-file.bin");
+    let bytes = std::fs::read(&file).expect("metalink file downloaded to disk");
+    let expected: Vec<u8> = (0..FAST_SIZE).map(expected_byte).collect();
+    assert_eq!(bytes, expected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_aria2_global_settings_are_applied() {
     if !aria2c_available() {
         eprintln!("skipping real_aria2_global_settings_are_applied: aria2c not on PATH");

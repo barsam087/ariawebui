@@ -266,12 +266,30 @@ impl Aria2Api for RealAria2 {
         metalink_b64: &str,
         opts: &Map<String, Value>,
     ) -> Result<String, RpcError> {
-        self.rpc
+        // aria2.addMetalink returns one GID per <file> in the metalink (a single
+        // string for older builds). A job tracks exactly one aria2 download, so the
+        // first GID becomes the job's GID; any additional GIDs are removed right
+        // away so aria2 is never left running downloads the job table doesn't know.
+        let gids: Vec<String> = self
+            .rpc
             .call(
                 "aria2.addMetalink",
                 vec![json!(metalink_b64), opts_value(opts)],
             )
-            .await
+            .await?;
+        let Some((first, rest)) = gids.split_first() else {
+            return Err(RpcError::Protocol(
+                "addMetalink returned no download GIDs".into(),
+            ));
+        };
+        for gid in rest {
+            tracing::warn!(
+                "multi-file metalink: only the first file is tracked; removing extra aria2 download {gid}"
+            );
+            let _ = self.remove(gid, true).await;
+            let _ = self.remove_result(gid).await;
+        }
+        Ok(first.clone())
     }
 
     async fn tell_active(&self, keys: &[&str]) -> Result<Vec<DlStatus>, RpcError> {
