@@ -1,0 +1,309 @@
+use crate::aria2::gateway::{DlStatus, STATUS_KEYS};
+use crate::db;
+use crate::errors::lock_db;
+use crate::models::{Job, Status};
+use crate::services::jobs::{apply_dl_progress, apply_settings_to_aria2};
+use crate::state::AppState;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// Reconciles DB-tracked jobs against an aria2 snapshot. Pure so the matrix can be
+/// unit-tested without aria2. Returns changed job rows to persist.
+pub fn plan_reconcile(
+    jobs: &[Job],
+    active: &[DlStatus],
+    waiting: &[DlStatus],
+    stopped: &[DlStatus],
+    now: i64,
+) -> Vec<Job> {
+    let mut active_map: HashMap<&str, &DlStatus> = HashMap::new();
+    for d in active.iter().chain(waiting.iter()).chain(stopped.iter()) {
+        if let Some(g) = d.gid() {
+            active_map.insert(g, d);
+        }
+    }
+    let stopped_map: HashMap<&str, &DlStatus> = stopped
+        .iter()
+        .filter_map(|d| d.gid().map(|g| (g, d)))
+        .collect();
+    let live_map: HashMap<&str, &DlStatus> = active
+        .iter()
+        .chain(waiting.iter())
+        .filter_map(|d| d.gid().map(|g| (g, d)))
+        .collect();
+
+    let mut updates = Vec::new();
+    for orig in jobs {
+        let eligible = matches!(orig.status, Status::Downloading | Status::Paused)
+            || (orig.status == Status::Queued && orig.aria2_gid.is_some());
+        if !eligible {
+            continue;
+        }
+        let Some(start_gid) = orig.aria2_gid.as_deref() else {
+            continue;
+        };
+        // Resolve followedBy chains (metadata -> real torrent), at most 2 hops.
+        let mut gid = start_gid.to_string();
+        for _ in 0..=2 {
+            let Some(d) = active_map.get(gid.as_str()) else {
+                break;
+            };
+            match d.followed_by.as_deref().filter(|s| !s.is_empty()) {
+                Some(fb) if fb != gid => gid = fb.to_string(),
+                _ => break,
+            }
+        }
+        let mut j = orig.clone();
+        let mut changed = false;
+
+        if let Some(d) = live_map.get(gid.as_str()) {
+            if j.aria2_gid.as_deref() != Some(gid.as_str()) {
+                j.aria2_gid = Some(gid.clone());
+                changed = true;
+            }
+            if apply_dl_progress(&mut j, d, now) {
+                changed = true;
+            }
+            let next_status = if d.status_str() == "paused" || j.status == Status::Paused && d.status_str() != "active" && d.status_str() != "waiting" {
+                Status::Paused
+            } else {
+                Status::Downloading
+            };
+            if j.status != next_status {
+                j.status = next_status;
+                changed = true;
+            }
+            if j.aria2_status.as_deref() != Some(d.status_str()) && !d.status_str().is_empty() {
+                j.aria2_status = Some(d.status_str().to_string());
+                changed = true;
+            }
+            if changed {
+                j.updated_at = now;
+            }
+        } else if let Some(d) = stopped_map.get(gid.as_str()) {
+            let st = d.status_str();
+            apply_dl_progress(&mut j, d, now);
+            let next_status = match st {
+                "complete" => Status::Completed,
+                "error" => Status::Failed,
+                "removed" => Status::Canceled,
+                _ => Status::Failed,
+            };
+            j.status = next_status;
+            j.aria2_status = Some(st.to_string());
+            j.aria2_gid = None;
+            if next_status == Status::Completed {
+                let total = d.total_length();
+                if total > 0 {
+                    j.total_length = total;
+                    j.completed_length = total;
+                } else {
+                    j.completed_length = j.total_length.max(j.completed_length);
+                }
+                j.error_code = None;
+                j.error_message = None;
+            } else if next_status == Status::Failed {
+                j.error_code = d.error_code_i64();
+                j.error_message = Some(
+                    d.error_message
+                        .clone()
+                        .filter(|m| !m.is_empty())
+                        .unwrap_or_else(|| "download failed".into()),
+                );
+            }
+            j.finished_at = Some(j.finished_at.unwrap_or(now));
+            j.updated_at = now;
+            changed = true;
+        } else {
+            // Not present anywhere in aria2: re-queue; the dispatcher resubmits
+            // (aria2 --continue=true resumes partial files).
+            j.status = Status::Queued;
+            j.aria2_gid = None;
+            j.aria2_status = None;
+            j.error_code = None;
+            j.error_message = None;
+            j.updated_at = now;
+            changed = true;
+        }
+
+        if changed && !jobs_equal(orig, &j) {
+            updates.push(j);
+        }
+    }
+    updates
+}
+
+fn jobs_equal(a: &Job, b: &Job) -> bool {
+    a.status == b.status
+        && a.aria2_gid == b.aria2_gid
+        && a.aria2_status == b.aria2_status
+        && a.total_length == b.total_length
+        && a.completed_length == b.completed_length
+        && a.name == b.name
+        && a.seeder == b.seeder
+        && a.error_code == b.error_code
+        && a.error_message == b.error_message
+        && a.finished_at == b.finished_at
+}
+
+pub async fn reconcile_on_boot(state: &Arc<AppState>) {
+    let active = match state.aria2.tell_active(STATUS_KEYS).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!("reconcile: tellActive failed: {e}");
+            return;
+        }
+    };
+    let mut waiting = Vec::new();
+    loop {
+        match state
+            .aria2
+            .tell_waiting(waiting.len() as u32, 1000, STATUS_KEYS)
+            .await
+        {
+            Ok(page) => {
+                let full = page.len() >= 1000;
+                waiting.extend(page);
+                if !full || waiting.len() >= 10_000 {
+                    break;
+                }
+            }
+            Err(e) => {
+                tracing::warn!("reconcile: tellWaiting failed: {e}");
+                break;
+            }
+        }
+    }
+    let stopped = match state.aria2.tell_stopped(0, 200, STATUS_KEYS).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!("reconcile: tellStopped failed: {e}");
+            Vec::new()
+        }
+    };
+    let now = crate::services::jobs::now_epoch();
+    let updates = {
+        let Ok(db) = lock_db(&state.db) else {
+            return;
+        };
+        let jobs = db::list_jobs(&db, None).unwrap_or_default();
+        let updates = plan_reconcile(&jobs, &active, &waiting, &stopped, now);
+        for j in &updates {
+            if let Err(e) = db::update_job(&db, j) {
+                tracing::warn!("reconcile update failed for {}: {e}", j.id);
+            }
+        }
+        updates
+    };
+    if !updates.is_empty() {
+        tracing::info!("reconcile applied {} job update(s)", updates.len());
+        state.emit_jobs(&updates);
+    }
+    {
+        let settings = lock_db(&state.db).ok().and_then(|db| db::get_settings(&db).ok());
+        if let Some(s) = settings {
+            apply_settings_to_aria2(state, &s).await;
+        }
+    }
+    state.emit_overview();
+    state.notify_dispatch();
+    state.notify_poll();
+    state.notify_schedule();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::Kind;
+    use serde_json::json;
+
+    fn dl(v: serde_json::Value) -> DlStatus {
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn base_job(status: Status, gid: Option<&str>) -> Job {
+        let mut j = Job::new_defaults("j1".into(), Kind::Torrent, 1);
+        j.status = status;
+        j.aria2_gid = gid.map(|s| s.to_string());
+        j
+    }
+
+    #[test]
+    fn active_job_syncs_progress() {
+        let job = base_job(Status::Downloading, Some("g1"));
+        let active = vec![dl(json!({
+            "gid":"g1","status":"active","totalLength":"100","completedLength":"40",
+            "downloadSpeed":"10","files":[{"path":"/downloads/a.bin"}]
+        }))];
+        let out = plan_reconcile(&[job], &active, &[], &[], 50);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].status, Status::Downloading);
+        assert_eq!(out[0].completed_length, 40);
+        assert_eq!(out[0].name.as_deref(), Some("a.bin"));
+    }
+
+    #[test]
+    fn paused_waiting_and_active_are_recognized() {
+        let paused = base_job(Status::Downloading, Some("g1"));
+        let waiting = base_job(Status::Paused, Some("g2"));
+        let a = vec![dl(json!({"gid":"g1","status":"paused"}))];
+        let w = vec![dl(json!({"gid":"g2","status":"waiting"}))];
+        let out = plan_reconcile(&[paused, waiting], &a, &w, &[], 50);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].status, Status::Paused);
+        assert_eq!(out[1].status, Status::Downloading);
+    }
+
+    #[test]
+    fn stopped_complete_and_error_finalize() {
+        let done = base_job(Status::Downloading, Some("g1"));
+        let err = base_job(Status::Downloading, Some("g2"));
+        let stopped = vec![
+            dl(json!({"gid":"g1","status":"complete","totalLength":"100","completedLength":"100"})),
+            dl(json!({"gid":"g2","status":"error","errorCode":"3","errorMessage":"not found"})),
+        ];
+        let out = plan_reconcile(&[done, err], &[], &[], &stopped, 99);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].status, Status::Completed);
+        assert_eq!(out[0].completed_length, 100);
+        assert_eq!(out[0].aria2_gid, None);
+        assert_eq!(out[0].finished_at, Some(99));
+        assert_eq!(out[1].status, Status::Failed);
+        assert_eq!(out[1].error_code, Some(3));
+        assert_eq!(out[1].error_message.as_deref(), Some("not found"));
+    }
+
+    #[test]
+    fn missing_gid_requeues_including_stale_queued_gid() {
+        let dl_job = base_job(Status::Downloading, Some("gone"));
+        let mut q = base_job(Status::Queued, Some("gone2"));
+        q.status = Status::Queued;
+        let out = plan_reconcile(&[dl_job, q], &[], &[], &[], 10);
+        assert_eq!(out.len(), 2);
+        for j in &out {
+            assert_eq!(j.status, Status::Queued);
+            assert_eq!(j.aria2_gid, None);
+        }
+    }
+
+    #[test]
+    fn followed_by_chain_resolves_to_torrent() {
+        let job = base_job(Status::Downloading, Some("meta"));
+        let active = vec![
+            dl(json!({"gid":"meta","status":"active","followedBy":"real","files":[{"path":"/downloads/[METADATA]x"}]})),
+            dl(json!({"gid":"real","status":"active","totalLength":"500","completedLength":"10","bittorrent":{"info":{"name":"My Torrent"}}})),
+        ];
+        let out = plan_reconcile(&[job], &active, &[], &[], 5);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].aria2_gid.as_deref(), Some("real"));
+        assert_eq!(out[0].name.as_deref(), Some("My Torrent"));
+    }
+
+    #[test]
+    fn non_active_jobs_are_untouched() {
+        let c = base_job(Status::Completed, Some("x"));
+        let s = base_job(Status::Scheduled, None);
+        let out = plan_reconcile(&[c, s], &[], &[], &[], 1);
+        assert!(out.is_empty());
+    }
+}

@@ -1,0 +1,24 @@
+services:
+  ariawebui:
+    build: .
+    image: ariawebui:local
+    container_name: ariawebui
+    ports:
+      - "8080:8080"
+      # Optional, only if BitTorrent peer connectivity matters:
+      # - "6881-6889:6881-6889/tcp"
+      # - "6881-6889:6881-6889/udp"
+    volumes:
+      - ./config:/config
+      - ./downloads:/downloads
+    environment:
+      - TZ=UTC
+      - APP_PASSWORD=change-me
+      - MAX_CONCURRENT_DOWNLOADS=3
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "ariawebui", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

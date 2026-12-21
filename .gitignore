@@ -1,0 +1,11 @@
+target/
+node_modules/
+dist/
+config/
+downloads/
+*.db
+*.db-*
+*.log
+.env
+.DS_Store
+backend/.cargo/
