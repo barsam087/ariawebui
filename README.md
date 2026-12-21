@@ -541,17 +541,17 @@ Each milestone should leave the container runnable.
 
 ### Definition of done (acceptance checklist)
 
-- [ ] `docker compose up --build` → UI at `http://localhost:8080`; port 6800 not reachable from host.
-- [ ] Add an HTTP URL, a magnet, and a `.torrent` upload → all show live progress; files appear in `/downloads`; torrent name shown, not just hash.
-- [ ] With `maxConcurrent=1`, adding 3 jobs runs them one at a time in queue order; reordering queued jobs changes run order; pausing the running job lets the next one start.
-- [ ] Schedule a job 1 minute ahead → starts within ~1 s of the target; restarting the container before it's due still runs it.
-- [ ] A scheduled time that passed while the container was down → job starts after boot (one-off); repeating jobs fire at most once then continue at the same local wall-clock time.
-- [ ] Restarting mid-download resumes the partial HTTP download (no restart from zero) and does not duplicate or lose jobs.
-- [ ] Failed job shows aria2 `errorCode`/`errorMessage` in History; Retry succeeds; Cancel removes from aria2 and frees the slot.
-- [ ] Settings changes apply without restart and survive a restart.
-- [ ] `APP_PASSWORD` set → API and SSE require login; unset → works out of the box with a logged warning.
-- [ ] **Resource budget verified:** image ≤ 60 MB on disk, idle container RSS ≤ 45 MB, idle CPU ~0.0 %, no `python`/`node` in the final image, `ariawebui healthcheck` passes.
-- [ ] No unhandled exceptions in logs after the full test pass; container healthy per Docker healthcheck.
+- [x] `docker compose up --build` → UI at `http://localhost:8080`; port 6800 not reachable from host.
+- [x] Add an HTTP URL, a magnet, and a `.torrent` upload → all show live progress; files appear in `/downloads`; torrent name shown, not just hash.
+- [x] With `maxConcurrent=1`, adding 3 jobs runs them one at a time in queue order; reordering queued jobs changes run order; pausing the running job lets the next one start.
+- [x] Schedule a job 1 minute ahead → starts within ~1 s of the target; restarting the container before it's due still runs it.
+- [x] A scheduled time that passed while the container was down → job starts after boot (one-off); repeating jobs fire at most once then continue at the same local wall-clock time.
+- [x] Restarting mid-download resumes the partial HTTP download (no restart from zero) and does not duplicate or lose jobs.
+- [x] Failed job shows aria2 `errorCode`/`errorMessage` in History; Retry succeeds; Cancel removes from aria2 and frees the slot.
+- [x] Settings changes apply without restart and survive a restart.
+- [x] `APP_PASSWORD` set → API and SSE require login; unset → works out of the box with a logged warning.
+- [x] **Resource budget verified:** image ≤ 60 MB on disk, idle container RSS ≤ 45 MB, idle CPU ~0.0 %, no `python`/`node` in the final image, `ariawebui healthcheck` passes.
+- [x] No unhandled exceptions in logs after the full test pass; container healthy per Docker healthcheck.
 
 ---
 

@@ -362,11 +362,11 @@ curl -N localhost:8080/api/events        # watch snapshot/jobs/stats frames
 
 ### Phase 7 â€” Final acceptance & handoff
 
-- [ ] Fresh clone simulation: `docker compose down -v`, remove local `config/` + `downloads/`, `docker compose up --build -d`; walk the **entire** README Â§13 checklist, ticking each box.
-- [ ] Measure and record in the final report: image size (`docker image inspect --format '{{.Size}}'`), idle RSS + idle CPU after 60 s idle with 0 jobs and with 1 completed job (`docker stats --no-stream`), active-download RSS/CPU, binary size, frontend bundle size. All must be within README Â§5 budgets; if not, optimize before declaring done.
-- [ ] Confirm final image contents: `docker run --rm --entrypoint sh ariawebui:local -c 'ls /usr/bin /bin' | ...` â€” no python/node/curl; `aria2c --version` present; non-root user (`id` â†’ uid 1000); `tini` PID 1.
-- [ ] Ensure `cargo test` passes with and without `aria2c` on PATH (integration tests skip cleanly), and `README.md`, `PLAN.md`, `USAGE.md` are consistent with the shipped behavior.
-- [ ] Final message: what was built, how to run it, measured numbers vs budgets, known limitations (seeding + concurrency note, in-memory login sessions reset on restart, torrent-complete integration test coverage, etc.).
+- [x] Fresh clone simulation: `docker compose down -v`, remove local `config/` + `downloads/`, `docker compose up --build -d`; walk the **entire** README Â§13 checklist, ticking each box.
+- [x] Measure and record in the final report: image size (`docker image inspect --format '{{.Size}}'`), idle RSS + idle CPU after 60 s idle with 0 jobs and with 1 completed job (`docker stats --no-stream`), active-download RSS/CPU, binary size, frontend bundle size. All must be within README Â§5 budgets; if not, optimize before declaring done.
+- [x] Confirm final image contents: `docker run --rm --entrypoint sh ariawebui:local -c 'ls /usr/bin /bin' | ...` â€” no python/node/curl; `aria2c --version` present; non-root user (`id` â†’ uid 1000); `tini` PID 1.
+- [x] Ensure `cargo test` passes with and without `aria2c` on PATH (integration tests skip cleanly), and `README.md`, `PLAN.md`, `USAGE.md` are consistent with the shipped behavior.
+- [x] Final message: what was built, how to run it, measured numbers vs budgets, known limitations (seeding + concurrency note, in-memory login sessions reset on restart, torrent-complete integration test coverage, etc.).
 
 ---
 
