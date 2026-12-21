@@ -2,8 +2,8 @@ use crate::models::Overview;
 use crate::services::jobs::list_jobs;
 use crate::state::AppState;
 use axum::extract::State;
-use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::IntoResponse;
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use futures_util::stream;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -29,19 +29,17 @@ pub async fn events(State(state): State<Arc<AppState>>) -> impl IntoResponse {
             let ev = SseEvent::default().event("snapshot").data(data);
             return Some((Ok::<_, Infallible>(ev), (rx, None)));
         }
-        loop {
-            match rx.recv().await {
-                Ok(ev) => {
-                    let (name, data) = ev.to_sse();
-                    let sse = SseEvent::default().event(name).data(data);
-                    return Some((Ok(sse), (rx, None)));
-                }
-                Err(RecvError::Lagged(_)) => {
-                    let sse = SseEvent::default().event("resync").data("{}");
-                    return Some((Ok(sse), (rx, None)));
-                }
-                Err(RecvError::Closed) => return None,
+        match rx.recv().await {
+            Ok(ev) => {
+                let (name, data) = ev.to_sse();
+                let sse = SseEvent::default().event(name).data(data);
+                Some((Ok(sse), (rx, None)))
             }
+            Err(RecvError::Lagged(_)) => {
+                let sse = SseEvent::default().event("resync").data("{}");
+                Some((Ok(sse), (rx, None)))
+            }
+            Err(RecvError::Closed) => None,
         }
     });
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))

@@ -1,0 +1,305 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { ApiError, api } from '../api';
+import { useApp } from '../store';
+import { useToast } from './Toasts';
+
+interface SettingsForm {
+  maxConcurrent: string;
+  maxOverallDownloadLimit: string;
+  maxOverallUploadLimit: string;
+  seedTime: string;
+}
+
+function toForm(s: {
+  maxConcurrent: number;
+  maxOverallDownloadLimit: number;
+  maxOverallUploadLimit: number;
+  seedTime: number;
+}): SettingsForm {
+  return {
+    maxConcurrent: String(s.maxConcurrent),
+    maxOverallDownloadLimit: String(s.maxOverallDownloadLimit),
+    maxOverallUploadLimit: String(s.maxOverallUploadLimit),
+    seedTime: String(s.seedTime),
+  };
+}
+
+function parseWhole(value: string, label: string, min: number): number {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`${label} must be a whole number.`);
+  }
+  const n = Number(trimmed);
+  if (!Number.isSafeInteger(n) || n < min) {
+    throw new Error(`${label} must be at least ${min}.`);
+  }
+  return n;
+}
+
+function rateHint(value: string): string {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return '';
+  const n = Number(trimmed);
+  if (n === 0) return 'Unlimited';
+  return `≈ ${(n / 1048576).toFixed(2)} MiB/s · ${(n / 1024).toFixed(0)} KiB/s`;
+}
+
+export function SettingsTab() {
+  const { state } = useApp();
+  const push = useToast();
+  const [form, setForm] = useState<SettingsForm | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .settings()
+      .then((s) => {
+        if (!alive) return;
+        setForm(toForm(s));
+        setDirty(false);
+        setLoadError(null);
+      })
+      .catch((err) => {
+        if (!alive) return;
+        setLoadError(err instanceof ApiError ? err.message : 'Could not load settings.');
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const setField = (key: keyof SettingsForm, value: string) => {
+    setForm((prev) => (prev ? { ...prev, [key]: value } : prev));
+    setDirty(true);
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!form || saving) return;
+    let payload: {
+      maxConcurrent: number;
+      maxOverallDownloadLimit: number;
+      maxOverallUploadLimit: number;
+      seedTime: number;
+    };
+    try {
+      const maxConcurrent = parseWhole(
+        form.maxConcurrent || '0',
+        'Max concurrent downloads',
+        1,
+      );
+      if (maxConcurrent > 64) {
+        throw new Error('Max concurrent downloads must be between 1 and 64.');
+      }
+      payload = {
+        maxConcurrent,
+        maxOverallDownloadLimit: parseWhole(
+          form.maxOverallDownloadLimit || '0',
+          'Download speed limit',
+          0,
+        ),
+        maxOverallUploadLimit: parseWhole(
+          form.maxOverallUploadLimit || '0',
+          'Upload speed limit',
+          0,
+        ),
+        seedTime: parseWhole(form.seedTime || '0', 'Seed time', 0),
+      };
+    } catch (err) {
+      push(err instanceof Error ? err.message : 'Invalid settings.', 'error');
+      return;
+    }
+    setSaving(true);
+    try {
+      const saved = await api.updateSettings(payload);
+      setForm(toForm(saved));
+      setDirty(false);
+      push('Settings saved and applied to aria2.', 'success');
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : 'Network error';
+      push(`Save failed: ${message}`, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (loadError) {
+    return (
+      <div className="px-5 py-10 text-center">
+        <p className="text-sm font-semibold text-berry">Could not load settings: {loadError}</p>
+        <button type="button" className="btn mt-3" onClick={() => window.location.reload()}>
+          Reload page
+        </button>
+      </div>
+    );
+  }
+
+  if (!form) {
+    return <p className="px-5 py-10 text-center text-sm text-muted">Loading settings…</p>;
+  }
+
+  return (
+    <form onSubmit={submit} noValidate className="px-4 py-5 sm:px-5">
+      <div className="mb-4 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-muted">
+        <span>
+          aria2:{' '}
+          <span className={state.overview.aria2Connected ? 'font-semibold text-go' : 'font-semibold text-berry'}>
+            {state.overview.aria2Connected ? 'connected' : 'offline'}
+          </span>
+        </span>
+        <span>
+          Queue:{' '}
+          <span className={state.overview.queuePaused ? 'font-semibold text-[#9c431a]' : 'font-semibold text-ink'}>
+            {state.overview.queuePaused ? 'paused' : 'running'}
+          </span>{' '}
+          {state.overview.queuePaused ? '(resume it from the header)' : ''}
+        </span>
+      </div>
+
+      <div className="divide-y divide-line border-y border-line">
+        <div className="grid gap-x-8 gap-y-2 py-4 md:grid-cols-[minmax(0,1fr)_15rem] md:items-start">
+          <div>
+            <label className="mb-0.5 block text-sm font-semibold text-ink" htmlFor="set-max-concurrent">
+              Max concurrent downloads
+            </label>
+            <p className="text-[13px] leading-5 text-muted">
+              How many jobs may download at once. Extra queued jobs wait in queue order for a free slot.
+              Paused jobs do not hold a slot.
+            </p>
+          </div>
+          <div>
+            <input
+              id="set-max-concurrent"
+              type="number"
+              min={1}
+              step={1}
+              inputMode="numeric"
+              className="field font-mono"
+              value={form.maxConcurrent}
+              onChange={(e) => setField('maxConcurrent', e.target.value)}
+              disabled={saving}
+            />
+            <p className="mt-1 text-xs text-muted">Whole number from 1 to 64.</p>
+          </div>
+        </div>
+
+        <div className="grid gap-x-8 gap-y-2 py-4 md:grid-cols-[minmax(0,1fr)_15rem] md:items-start">
+          <div>
+            <label className="mb-0.5 block text-sm font-semibold text-ink" htmlFor="set-dl-limit">
+              Max overall download limit
+            </label>
+            <p className="text-[13px] leading-5 text-muted">
+              Total download speed across all jobs, in bytes per second. 0 means unlimited. Applied to
+              aria2 immediately (aria2's own max-concurrent-downloads stays at 64 so the UI owns
+              scheduling).
+            </p>
+          </div>
+          <div>
+            <input
+              id="set-dl-limit"
+              type="number"
+              min={0}
+              step={1024}
+              inputMode="numeric"
+              className="field font-mono"
+              value={form.maxOverallDownloadLimit}
+              onChange={(e) => setField('maxOverallDownloadLimit', e.target.value)}
+              disabled={saving}
+            />
+            <p className="mt-1 text-xs text-muted">
+              bytes/s · {rateHint(form.maxOverallDownloadLimit) || '0 = unlimited'}
+            </p>
+          </div>
+        </div>
+
+        <div className="grid gap-x-8 gap-y-2 py-4 md:grid-cols-[minmax(0,1fr)_15rem] md:items-start">
+          <div>
+            <label className="mb-0.5 block text-sm font-semibold text-ink" htmlFor="set-ul-limit">
+              Max overall upload limit
+            </label>
+            <p className="text-[13px] leading-5 text-muted">
+              Total upload speed for seeding and BT traffic, in bytes per second. 0 means unlimited.
+            </p>
+          </div>
+          <div>
+            <input
+              id="set-ul-limit"
+              type="number"
+              min={0}
+              step={1024}
+              inputMode="numeric"
+              className="field font-mono"
+              value={form.maxOverallUploadLimit}
+              onChange={(e) => setField('maxOverallUploadLimit', e.target.value)}
+              disabled={saving}
+            />
+            <p className="mt-1 text-xs text-muted">
+              bytes/s · {rateHint(form.maxOverallUploadLimit) || '0 = unlimited'}
+            </p>
+          </div>
+        </div>
+
+        <div className="grid gap-x-8 gap-y-2 py-4 md:grid-cols-[minmax(0,1fr)_15rem] md:items-start">
+          <div>
+            <label className="mb-0.5 block text-sm font-semibold text-ink" htmlFor="set-seed-time">
+              Seed time
+            </label>
+            <p className="text-[13px] leading-5 text-muted">
+              How long aria2 keeps seeding a completed torrent, in minutes. 0 stops seeding as soon as
+              the torrent completes.
+            </p>
+          </div>
+          <div>
+            <input
+              id="set-seed-time"
+              type="number"
+              min={0}
+              step={1}
+              inputMode="numeric"
+              className="field font-mono"
+              value={form.seedTime}
+              onChange={(e) => setField('seedTime', e.target.value)}
+              disabled={saving}
+            />
+            <p className="mt-1 text-xs text-muted">minutes · 0 = no seeding</p>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+        <p className="text-xs leading-5 text-muted">
+          Saved to SQLite and re-applied to aria2 on startup and after every restart.
+        </p>
+        <div className="flex items-center gap-2">
+          {dirty && <span className="text-xs font-medium text-[#9c431a]">Unsaved changes</span>}
+          <button
+            type="button"
+            className="btn"
+            disabled={saving || !dirty}
+            onClick={() => {
+              setDirty(false);
+              setLoadError(null);
+              api
+                .settings()
+                .then((s) => setForm(toForm(s)))
+                .catch((err) =>
+                  push(
+                    `Reload failed: ${err instanceof ApiError ? err.message : 'network error'}`,
+                    'error',
+                  ),
+                );
+            }}
+          >
+            Reset
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={saving || !dirty}>
+            {saving ? 'Saving…' : 'Save settings'}
+          </button>
+        </div>
+      </div>
+    </form>
+  );
+}

@@ -25,10 +25,7 @@ pub async fn order(
         let queued = db::list_jobs(&db, Some("queued"))?;
         let existing: HashSet<String> = queued.iter().map(|j| j.id.clone()).collect();
         let given: HashSet<String> = body.ids.iter().cloned().collect();
-        if body.ids.len() != queued.len()
-            || given.len() != body.ids.len()
-            || existing != given
-        {
+        if body.ids.len() != queued.len() || given.len() != body.ids.len() || existing != given {
             return Err(AppError::BadRequest(
                 "ids must be a permutation of all currently queued job ids".into(),
             ));

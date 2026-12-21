@@ -20,7 +20,10 @@ pub async fn run_dispatcher(state: Arc<AppState>) {
 pub async fn dispatch_loop(state: &Arc<AppState>) {
     let _guard = state.dispatch_lock.lock().await;
     loop {
-        if state.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+        if state
+            .shutting_down
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
             break;
         }
         let (queue_paused, max_concurrent, active, next) = {
@@ -61,7 +64,10 @@ pub async fn dispatch_loop(state: &Arc<AppState>) {
                             break;
                         };
                         match db::get_job(&db, &job.id) {
-                            Ok(Some(mut j)) if j.status == Status::Queued && j.aria2_gid.as_deref() == Some(gid.as_str()) => {
+                            Ok(Some(mut j))
+                                if j.status == Status::Queued
+                                    && j.aria2_gid.as_deref() == Some(gid.as_str()) =>
+                            {
                                 j.status = Status::Downloading;
                                 j.aria2_status = Some("active".into());
                                 if j.started_at.is_none() {
@@ -88,7 +94,14 @@ pub async fn dispatch_loop(state: &Arc<AppState>) {
                 }
                 Err(e) => {
                     tracing::warn!("unpause failed for job {}: {e}", job.id);
-                    if let Some(j) = fail_job(state, &job.id, Some(&gid), None, format!("aria2 unpause failed: {e}"), now) {
+                    if let Some(j) = fail_job(
+                        state,
+                        &job.id,
+                        Some(&gid),
+                        None,
+                        format!("aria2 unpause failed: {e}"),
+                        now,
+                    ) {
                         state.emit_job(&j);
                         state.emit_overview();
                         state.notify_poll();
@@ -170,10 +183,12 @@ async fn submit_job(
             state.aria2.add_torrent(&b64, &opts).await.map_err(map_rpc)
         }
         Kind::Metalink => {
-            let path = job
-                .source_file
-                .as_deref()
-                .ok_or_else(|| (None, "metalink job is missing its stored upload".to_string()))?;
+            let path = job.source_file.as_deref().ok_or_else(|| {
+                (
+                    None,
+                    "metalink job is missing its stored upload".to_string(),
+                )
+            })?;
             let b64 = read_upload_base64(path).map_err(|e| (None, e.to_string()))?;
             state.aria2.add_metalink(&b64, &opts).await.map_err(map_rpc)
         }
@@ -211,11 +226,10 @@ fn fail_job(
     if db::update_job(&db, &j).is_err() {
         return None;
     }
-    if let Ok(mut live) = state.live.lock() {
-        if let Some(c) = clear_gid {
-            live.remove(c);
-        }
+    if let Some(c) = clear_gid
+        && let Ok(mut live) = state.live.lock()
+    {
+        live.remove(c);
     }
     Some(j)
 }
-

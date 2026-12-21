@@ -70,7 +70,10 @@ impl Status {
     }
 
     pub fn is_active_ui(&self) -> bool {
-        matches!(self, Status::Scheduled | Status::Queued | Status::Downloading | Status::Paused)
+        matches!(
+            self,
+            Status::Scheduled | Status::Queued | Status::Downloading | Status::Paused
+        )
     }
 
     pub fn is_history(&self) -> bool {

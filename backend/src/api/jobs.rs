@@ -123,8 +123,9 @@ pub async fn create(
                 "options" => {
                     let s = text_field(field).await?;
                     if !s.trim().is_empty() {
-                        options = serde_json::from_str(&s)
-                            .map_err(|e| AppError::BadRequest(format!("invalid options JSON: {e}")))?;
+                        options = serde_json::from_str(&s).map_err(|e| {
+                            AppError::BadRequest(format!("invalid options JSON: {e}"))
+                        })?;
                     }
                 }
                 "scheduledAt" => {
@@ -272,5 +273,7 @@ pub async fn delete(
     Query(q): Query<DeleteQuery>,
 ) -> Result<Json<Value>, AppError> {
     let files = delete_job(&state, &id, q.delete_files.unwrap_or(false)).await?;
-    Ok(Json(serde_json::json!({ "ok": true, "filesDeleted": files })))
+    Ok(Json(
+        serde_json::json!({ "ok": true, "filesDeleted": files }),
+    ))
 }

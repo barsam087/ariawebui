@@ -170,13 +170,16 @@ pub async fn fire_due(state: &Arc<AppState>, now: i64) {
 mod tests {
     use super::*;
     use chrono::TimeZone;
-    use chrono_tz::Europe::Berlin;
     use chrono_tz::Australia::Sydney;
+    use chrono_tz::Europe::Berlin;
 
     #[test]
     fn daily_utc() {
         let tz = chrono_tz::UTC;
-        let base = tz.with_ymd_and_hms(2026, 12, 21, 14, 0, 0).unwrap().timestamp();
+        let base = tz
+            .with_ymd_and_hms(2026, 12, 21, 14, 0, 0)
+            .unwrap()
+            .timestamp();
         assert_eq!(next_occurrence(Repeat::Daily, tz, base), base + 86_400);
         assert_eq!(next_occurrence(Repeat::Weekly, tz, base), base + 7 * 86_400);
     }
@@ -184,9 +187,14 @@ mod tests {
     #[test]
     fn spring_forward_gap_shifts_forward() {
         // Berlin 2026-03-29 02:00 -> 03:00.
-        let base = Berlin.with_ymd_and_hms(2026, 3, 28, 2, 30, 0).unwrap().timestamp();
+        let base = Berlin
+            .with_ymd_and_hms(2026, 3, 28, 2, 30, 0)
+            .unwrap()
+            .timestamp();
         let next = next_occurrence(Repeat::Daily, Berlin, base);
-        let local = DateTime::<Utc>::from_timestamp(next, 0).unwrap().with_timezone(&Berlin);
+        let local = DateTime::<Utc>::from_timestamp(next, 0)
+            .unwrap()
+            .with_timezone(&Berlin);
         assert_eq!(local.date_naive().to_string(), "2026-03-29");
         assert_eq!(local.time().format("%H:%M").to_string(), "03:00");
     }
@@ -194,7 +202,10 @@ mod tests {
     #[test]
     fn fall_back_ambiguity_picks_earlier_instant() {
         // Berlin 2026-10-25 02:00 -> 03:00 (02:30 happens twice).
-        let base = Berlin.with_ymd_and_hms(2026, 10, 24, 2, 30, 0).unwrap().timestamp();
+        let base = Berlin
+            .with_ymd_and_hms(2026, 10, 24, 2, 30, 0)
+            .unwrap()
+            .timestamp();
         let next = next_occurrence(Repeat::Daily, Berlin, base);
         let expected = Berlin
             .with_ymd_and_hms(2026, 10, 25, 2, 30, 0)
@@ -202,16 +213,23 @@ mod tests {
             .unwrap()
             .timestamp();
         assert_eq!(next, expected);
-        let local = DateTime::<Utc>::from_timestamp(next, 0).unwrap().with_timezone(&Berlin);
+        let local = DateTime::<Utc>::from_timestamp(next, 0)
+            .unwrap()
+            .with_timezone(&Berlin);
         assert_eq!(local.time().format("%H:%M").to_string(), "02:30");
     }
 
     #[test]
     fn southern_hemisphere_spring_forward() {
         // Sydney 2026-10-04 02:00 -> 03:00.
-        let base = Sydney.with_ymd_and_hms(2026, 10, 3, 2, 30, 0).unwrap().timestamp();
+        let base = Sydney
+            .with_ymd_and_hms(2026, 10, 3, 2, 30, 0)
+            .unwrap()
+            .timestamp();
         let next = next_occurrence(Repeat::Daily, Sydney, base);
-        let local = DateTime::<Utc>::from_timestamp(next, 0).unwrap().with_timezone(&Sydney);
+        let local = DateTime::<Utc>::from_timestamp(next, 0)
+            .unwrap()
+            .with_timezone(&Sydney);
         assert_eq!(local.date_naive().to_string(), "2026-10-04");
         assert_eq!(local.time().format("%H:%M").to_string(), "03:00");
     }
@@ -219,9 +237,14 @@ mod tests {
     #[test]
     fn weekly_keeps_local_wall_time_across_dst() {
         // Week before Berlin DST starts: 2026-03-22 02:30 CET -> 2026-03-29 02:30 gap -> 03:00.
-        let base = Berlin.with_ymd_and_hms(2026, 3, 22, 2, 30, 0).unwrap().timestamp();
+        let base = Berlin
+            .with_ymd_and_hms(2026, 3, 22, 2, 30, 0)
+            .unwrap()
+            .timestamp();
         let next = next_occurrence(Repeat::Weekly, Berlin, base);
-        let local = DateTime::<Utc>::from_timestamp(next, 0).unwrap().with_timezone(&Berlin);
+        let local = DateTime::<Utc>::from_timestamp(next, 0)
+            .unwrap()
+            .with_timezone(&Berlin);
         assert_eq!(local.date_naive().to_string(), "2026-03-29");
         assert_eq!(local.time().format("%H:%M").to_string(), "03:00");
     }

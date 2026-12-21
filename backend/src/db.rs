@@ -278,19 +278,15 @@ pub fn delete_job(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
 }
 
 pub fn next_position_append(conn: &Connection) -> rusqlite::Result<i64> {
-    conn.query_row(
-        "SELECT COALESCE(MAX(position), 0) + 1 FROM jobs",
-        [],
-        |r| r.get(0),
-    )
+    conn.query_row("SELECT COALESCE(MAX(position), 0) + 1 FROM jobs", [], |r| {
+        r.get(0)
+    })
 }
 
 pub fn next_position_prepend(conn: &Connection) -> rusqlite::Result<i64> {
-    conn.query_row(
-        "SELECT COALESCE(MIN(position), 0) - 1 FROM jobs",
-        [],
-        |r| r.get(0),
-    )
+    conn.query_row("SELECT COALESCE(MIN(position), 0) - 1 FROM jobs", [], |r| {
+        r.get(0)
+    })
 }
 
 pub fn next_scheduled_at(conn: &Connection) -> rusqlite::Result<Option<i64>> {
@@ -381,7 +377,10 @@ pub fn get_settings(conn: &Connection) -> rusqlite::Result<Settings> {
 pub fn put_settings(conn: &Connection, s: &Settings) -> rusqlite::Result<()> {
     let pairs = [
         ("maxConcurrent", json!(s.max_concurrent)),
-        ("maxOverallDownloadLimit", json!(s.max_overall_download_limit)),
+        (
+            "maxOverallDownloadLimit",
+            json!(s.max_overall_download_limit),
+        ),
         ("maxOverallUploadLimit", json!(s.max_overall_upload_limit)),
         ("seedTime", json!(s.seed_time)),
         ("queuePaused", json!(s.queue_paused)),
@@ -410,7 +409,9 @@ mod tests {
     fn migrate_is_idempotent() {
         let conn = mem();
         migrate(&conn).unwrap();
-        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        let v: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(v, 1);
         let s = get_settings(&conn).unwrap();
         assert_eq!(s.max_concurrent, 3);

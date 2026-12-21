@@ -9,13 +9,30 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Debug)]
 pub enum FakeCall {
-    AddUri { uris: Vec<String>, opts: Map<String, Value> },
-    AddTorrent { opts: Map<String, Value> },
-    AddMetalink { opts: Map<String, Value> },
-    Pause { gid: String, force: bool },
-    Unpause { gid: String },
-    Remove { gid: String, force: bool },
-    RemoveResult { gid: String },
+    AddUri {
+        uris: Vec<String>,
+        opts: Map<String, Value>,
+    },
+    AddTorrent {
+        opts: Map<String, Value>,
+    },
+    AddMetalink {
+        opts: Map<String, Value>,
+    },
+    Pause {
+        gid: String,
+        force: bool,
+    },
+    Unpause {
+        gid: String,
+    },
+    Remove {
+        gid: String,
+        force: bool,
+    },
+    RemoveResult {
+        gid: String,
+    },
     ChangeGlobalOption(Map<String, Value>),
     Shutdown,
 }
@@ -57,16 +74,21 @@ impl FakeAria2 {
     }
 
     fn make_dl(gid: &str, opts: &Map<String, Value>, uris: &[String]) -> DlStatus {
-        let mut d = DlStatus::default();
-        d.gid = Some(gid.to_string());
-        d.status = Some("active".into());
-        d.total_length = Some("0".into());
-        d.completed_length = Some("0".into());
-        d.download_speed = Some("0".into());
-        d.upload_speed = Some("0".into());
-        d.connections = Some("0".into());
-        d.seeder = Some("false".into());
-        let dir = opts.get("dir").and_then(|v| v.as_str()).unwrap_or("/downloads");
+        let mut d = DlStatus {
+            gid: Some(gid.to_string()),
+            status: Some("active".into()),
+            total_length: Some("0".into()),
+            completed_length: Some("0".into()),
+            download_speed: Some("0".into()),
+            upload_speed: Some("0".into()),
+            connections: Some("0".into()),
+            seeder: Some("false".into()),
+            ..Default::default()
+        };
+        let dir = opts
+            .get("dir")
+            .and_then(|v| v.as_str())
+            .unwrap_or("/downloads");
         let name = opts
             .get("out")
             .and_then(|v| v.as_str())
@@ -74,7 +96,11 @@ impl FakeAria2 {
             .or_else(|| {
                 uris.last().and_then(|u| {
                     let clean = u.split('?').next().unwrap_or(u).trim_end_matches('/');
-                    clean.rsplit('/').next().filter(|s| !s.is_empty()).map(|s| s.to_string())
+                    clean
+                        .rsplit('/')
+                        .next()
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string())
                 })
             });
         if let Some(n) = name {
@@ -152,7 +178,10 @@ impl FakeAria2 {
 
     pub fn waiting_gids(&self) -> Vec<String> {
         let st = self.inner.lock().unwrap();
-        st.waiting.iter().filter_map(|d| d.gid().map(|s| s.to_string())).collect()
+        st.waiting
+            .iter()
+            .filter_map(|d| d.gid().map(|s| s.to_string()))
+            .collect()
     }
 
     pub fn calls(&self) -> Vec<FakeCall> {
@@ -165,7 +194,9 @@ impl FakeAria2 {
             .filter(|c| {
                 matches!(
                     c,
-                    FakeCall::AddUri { .. } | FakeCall::AddTorrent { .. } | FakeCall::AddMetalink { .. }
+                    FakeCall::AddUri { .. }
+                        | FakeCall::AddTorrent { .. }
+                        | FakeCall::AddMetalink { .. }
                 )
             })
             .collect()
@@ -198,19 +229,30 @@ impl Aria2Api for FakeAria2 {
         Ok(st.version.clone().unwrap_or_else(|| "1.37.0".into()))
     }
 
-    async fn add_uri(&self, uris: &[String], opts: &Map<String, Value>) -> Result<String, RpcError> {
+    async fn add_uri(
+        &self,
+        uris: &[String],
+        opts: &Map<String, Value>,
+    ) -> Result<String, RpcError> {
         let mut st = self.inner.lock().unwrap();
         if let Some(e) = st.fail_next_add.take() {
             return Err(e);
         }
         let gid = Self::new_gid(&mut st);
-        st.calls.push(FakeCall::AddUri { uris: uris.to_vec(), opts: opts.clone() });
+        st.calls.push(FakeCall::AddUri {
+            uris: uris.to_vec(),
+            opts: opts.clone(),
+        });
         let dl = Self::make_dl(&gid, opts, uris);
         st.active.insert(gid.clone(), dl);
         Ok(gid)
     }
 
-    async fn add_torrent(&self, _torrent_b64: &str, opts: &Map<String, Value>) -> Result<String, RpcError> {
+    async fn add_torrent(
+        &self,
+        _torrent_b64: &str,
+        opts: &Map<String, Value>,
+    ) -> Result<String, RpcError> {
         let mut st = self.inner.lock().unwrap();
         if let Some(e) = st.fail_next_add.take() {
             return Err(e);
@@ -228,7 +270,11 @@ impl Aria2Api for FakeAria2 {
         Ok(gid)
     }
 
-    async fn add_metalink(&self, _metalink_b64: &str, opts: &Map<String, Value>) -> Result<String, RpcError> {
+    async fn add_metalink(
+        &self,
+        _metalink_b64: &str,
+        opts: &Map<String, Value>,
+    ) -> Result<String, RpcError> {
         let mut st = self.inner.lock().unwrap();
         if let Some(e) = st.fail_next_add.take() {
             return Err(e);
@@ -247,7 +293,12 @@ impl Aria2Api for FakeAria2 {
         Ok(v)
     }
 
-    async fn tell_waiting(&self, offset: u32, num: u32, _keys: &[&str]) -> Result<Vec<DlStatus>, RpcError> {
+    async fn tell_waiting(
+        &self,
+        offset: u32,
+        num: u32,
+        _keys: &[&str],
+    ) -> Result<Vec<DlStatus>, RpcError> {
         let st = self.inner.lock().unwrap();
         Ok(st
             .waiting
@@ -258,7 +309,12 @@ impl Aria2Api for FakeAria2 {
             .collect())
     }
 
-    async fn tell_stopped(&self, offset: u32, num: u32, _keys: &[&str]) -> Result<Vec<DlStatus>, RpcError> {
+    async fn tell_stopped(
+        &self,
+        offset: u32,
+        num: u32,
+        _keys: &[&str],
+    ) -> Result<Vec<DlStatus>, RpcError> {
         let st = self.inner.lock().unwrap();
         Ok(st
             .stopped
@@ -285,7 +341,10 @@ impl Aria2Api for FakeAria2 {
 
     async fn pause(&self, gid: &str, force: bool) -> Result<(), RpcError> {
         let mut st = self.inner.lock().unwrap();
-        st.calls.push(FakeCall::Pause { gid: gid.into(), force });
+        st.calls.push(FakeCall::Pause {
+            gid: gid.into(),
+            force,
+        });
         if let Some(pos) = st.waiting.iter().position(|d| d.gid() == Some(gid)) {
             let mut d = st.waiting.remove(pos);
             d.status = Some("paused".into());
@@ -319,13 +378,19 @@ impl Aria2Api for FakeAria2 {
 
     async fn remove(&self, gid: &str, force: bool) -> Result<(), RpcError> {
         let mut st = self.inner.lock().unwrap();
-        st.calls.push(FakeCall::Remove { gid: gid.into(), force });
+        st.calls.push(FakeCall::Remove {
+            gid: gid.into(),
+            force,
+        });
         let removed = if let Some(d) = st.active.remove(gid) {
             Some(d)
         } else if let Some(pos) = st.waiting.iter().position(|d| d.gid() == Some(gid)) {
             Some(st.waiting.remove(pos))
         } else {
-            st.stopped.iter().position(|d| d.gid() == Some(gid)).map(|pos| st.stopped.remove(pos))
+            st.stopped
+                .iter()
+                .position(|d| d.gid() == Some(gid))
+                .map(|pos| st.stopped.remove(pos))
         };
         match removed {
             Some(mut d) => {

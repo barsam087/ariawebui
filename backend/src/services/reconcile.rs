@@ -64,7 +64,11 @@ pub fn plan_reconcile(
             if apply_dl_progress(&mut j, d, now) {
                 changed = true;
             }
-            let next_status = if d.status_str() == "paused" || j.status == Status::Paused && d.status_str() != "active" && d.status_str() != "waiting" {
+            let next_status = if d.status_str() == "paused"
+                || j.status == Status::Paused
+                    && d.status_str() != "active"
+                    && d.status_str() != "waiting"
+            {
                 Status::Paused
             } else {
                 Status::Downloading
@@ -200,7 +204,9 @@ pub async fn reconcile_on_boot(state: &Arc<AppState>) {
         state.emit_jobs(&updates);
     }
     {
-        let settings = lock_db(&state.db).ok().and_then(|db| db::get_settings(&db).ok());
+        let settings = lock_db(&state.db)
+            .ok()
+            .and_then(|db| db::get_settings(&db).ok());
         if let Some(s) = settings {
             apply_settings_to_aria2(state, &s).await;
         }
@@ -290,8 +296,12 @@ mod tests {
     fn followed_by_chain_resolves_to_torrent() {
         let job = base_job(Status::Downloading, Some("meta"));
         let active = vec![
-            dl(json!({"gid":"meta","status":"active","followedBy":"real","files":[{"path":"/downloads/[METADATA]x"}]})),
-            dl(json!({"gid":"real","status":"active","totalLength":"500","completedLength":"10","bittorrent":{"info":{"name":"My Torrent"}}})),
+            dl(
+                json!({"gid":"meta","status":"active","followedBy":"real","files":[{"path":"/downloads/[METADATA]x"}]}),
+            ),
+            dl(
+                json!({"gid":"real","status":"active","totalLength":"500","completedLength":"10","bittorrent":{"info":{"name":"My Torrent"}}}),
+            ),
         ];
         let out = plan_reconcile(&[job], &active, &[], &[], 5);
         assert_eq!(out.len(), 1);

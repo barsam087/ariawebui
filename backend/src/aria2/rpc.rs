@@ -16,7 +16,9 @@ pub enum RpcError {
 impl RpcError {
     pub fn is_gid_not_found(&self) -> bool {
         match self {
-            RpcError::Aria2 { message, .. } => message.to_ascii_lowercase().contains("is not found"),
+            RpcError::Aria2 { message, .. } => {
+                message.to_ascii_lowercase().contains("is not found")
+            }
             _ => false,
         }
     }
@@ -114,7 +116,10 @@ mod tests {
         status: u16,
     }
 
-    async fn handler(State(m): State<Mock>, Json(body): Json<Value>) -> (axum::http::StatusCode, Json<Value>) {
+    async fn handler(
+        State(m): State<Mock>,
+        Json(body): Json<Value>,
+    ) -> (axum::http::StatusCode, Json<Value>) {
         m.seen.lock().unwrap().push(body);
         (
             axum::http::StatusCode::from_u16(m.status).unwrap(),
@@ -137,13 +142,15 @@ mod tests {
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
-        let client = RpcClient::from_url(format!("http://{addr}/jsonrpc"), "s3cret".into()).unwrap();
+        let client =
+            RpcClient::from_url(format!("http://{addr}/jsonrpc"), "s3cret".into()).unwrap();
         (client, seen)
     }
 
     #[tokio::test]
     async fn prepends_token_param() {
-        let (client, seen) = mock_client(json!({"jsonrpc":"2.0","id":1,"result":"1.37.0"}), 200).await;
+        let (client, seen) =
+            mock_client(json!({"jsonrpc":"2.0","id":1,"result":"1.37.0"}), 200).await;
         let v: String = client.call("aria2.getVersion", vec![]).await.unwrap();
         assert_eq!(v, "1.37.0");
         let body = seen.lock().unwrap()[0].clone();
@@ -159,7 +166,10 @@ mod tests {
             200,
         )
         .await;
-        let err: RpcError = client.call::<Value>("aria2.tellStatus", vec![json!("123")]).await.unwrap_err();
+        let err: RpcError = client
+            .call::<Value>("aria2.tellStatus", vec![json!("123")])
+            .await
+            .unwrap_err();
         match &err {
             RpcError::Aria2 { code, message } => {
                 assert_eq!(*code, 1);
@@ -177,7 +187,10 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         drop(listener);
         let client = RpcClient::new(port, String::new()).unwrap();
-        let err = client.call::<Value>("aria2.getVersion", vec![]).await.unwrap_err();
+        let err = client
+            .call::<Value>("aria2.getVersion", vec![])
+            .await
+            .unwrap_err();
         assert!(matches!(err, RpcError::Transport(_)));
     }
 }

@@ -9,37 +9,38 @@ use std::sync::Arc;
 use std::time::Duration;
 
 enum Resolved {
-    Dl(DlStatus),
+    Dl(Box<DlStatus>),
     FollowedPending(String),
     Missing,
     Transient(String),
 }
 
 async fn resolve(state: &AppState, gid: &str, active: &HashMap<String, DlStatus>) -> Resolved {
-    let follow = |from: &DlStatus| -> Option<String> { from.followed_by.clone().filter(|s| !s.is_empty()) };
+    let follow =
+        |from: &DlStatus| -> Option<String> { from.followed_by.clone().filter(|s| !s.is_empty()) };
     if let Some(d) = active.get(gid) {
         if let Some(fb) = follow(d) {
             if let Some(d2) = active.get(&fb) {
-                return Resolved::Dl(d2.clone());
+                return Resolved::Dl(Box::new(d2.clone()));
             }
             return match state.aria2.tell_status(&fb, STATUS_KEYS).await {
-                Ok(d2) => Resolved::Dl(d2),
+                Ok(d2) => Resolved::Dl(Box::new(d2)),
                 Err(e) if e.is_gid_not_found() => Resolved::FollowedPending(fb),
                 Err(e) => Resolved::Transient(e.to_string()),
             };
         }
-        return Resolved::Dl(d.clone());
+        return Resolved::Dl(Box::new(d.clone()));
     }
     match state.aria2.tell_status(gid, STATUS_KEYS).await {
         Ok(d) => {
             if let Some(fb) = follow(&d) {
                 match state.aria2.tell_status(&fb, STATUS_KEYS).await {
-                    Ok(d2) => Resolved::Dl(d2),
+                    Ok(d2) => Resolved::Dl(Box::new(d2)),
                     Err(e) if e.is_gid_not_found() => Resolved::FollowedPending(fb),
                     Err(e) => Resolved::Transient(e.to_string()),
                 }
             } else {
-                Resolved::Dl(d)
+                Resolved::Dl(Box::new(d))
             }
         }
         Err(e) if e.is_gid_not_found() => Resolved::Missing,
@@ -90,7 +91,7 @@ pub async fn poll_once(state: &Arc<AppState>) {
         let (dl, new_gid) = match resolved {
             Resolved::Dl(d) => {
                 let ng = d.gid().map(|s| s.to_string()).filter(|g| g != &gid);
-                (d, ng)
+                (*d, ng)
             }
             Resolved::FollowedPending(fb) => {
                 // Metadata download resolved to the real torrent GID, but the torrent
@@ -300,7 +301,10 @@ fn finalize(
             live.remove(ng);
         }
     }
-    tracing::debug!("job {id} finished poll transition -> {}", updated.status.as_str());
+    tracing::debug!(
+        "job {id} finished poll transition -> {}",
+        updated.status.as_str()
+    );
     let _ = now;
     state.emit_job(&updated);
     true
@@ -342,7 +346,9 @@ pub async fn run_poller(state: Arc<AppState>) {
         }
         let has_downloading = {
             match lock_db(&state.db) {
-                Ok(db) => db::count_by_status(&db, Status::Downloading).map(|n| n > 0).unwrap_or(false),
+                Ok(db) => db::count_by_status(&db, Status::Downloading)
+                    .map(|n| n > 0)
+                    .unwrap_or(false),
                 Err(_) => false,
             }
         };

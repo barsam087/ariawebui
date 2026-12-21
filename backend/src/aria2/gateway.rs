@@ -89,23 +89,38 @@ impl DlStatus {
     }
 
     pub fn total_length(&self) -> u64 {
-        self.total_length.as_deref().and_then(|v| v.parse().ok()).unwrap_or(0)
+        self.total_length
+            .as_deref()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
     }
 
     pub fn completed_length(&self) -> u64 {
-        self.completed_length.as_deref().and_then(|v| v.parse().ok()).unwrap_or(0)
+        self.completed_length
+            .as_deref()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
     }
 
     pub fn download_speed(&self) -> u64 {
-        self.download_speed.as_deref().and_then(|v| v.parse().ok()).unwrap_or(0)
+        self.download_speed
+            .as_deref()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
     }
 
     pub fn upload_speed(&self) -> u64 {
-        self.upload_speed.as_deref().and_then(|v| v.parse().ok()).unwrap_or(0)
+        self.upload_speed
+            .as_deref()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
     }
 
     pub fn connections(&self) -> u32 {
-        self.connections.as_deref().and_then(|v| v.parse().ok()).unwrap_or(0)
+        self.connections
+            .as_deref()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
     }
 
     pub fn is_seeder(&self) -> bool {
@@ -162,12 +177,31 @@ pub const STATUS_KEYS: &[&str] = &[
 #[async_trait]
 pub trait Aria2Api: Send + Sync {
     async fn version(&self) -> Result<String, RpcError>;
-    async fn add_uri(&self, uris: &[String], opts: &Map<String, Value>) -> Result<String, RpcError>;
-    async fn add_torrent(&self, torrent_b64: &str, opts: &Map<String, Value>) -> Result<String, RpcError>;
-    async fn add_metalink(&self, metalink_b64: &str, opts: &Map<String, Value>) -> Result<String, RpcError>;
+    async fn add_uri(&self, uris: &[String], opts: &Map<String, Value>)
+    -> Result<String, RpcError>;
+    async fn add_torrent(
+        &self,
+        torrent_b64: &str,
+        opts: &Map<String, Value>,
+    ) -> Result<String, RpcError>;
+    async fn add_metalink(
+        &self,
+        metalink_b64: &str,
+        opts: &Map<String, Value>,
+    ) -> Result<String, RpcError>;
     async fn tell_active(&self, keys: &[&str]) -> Result<Vec<DlStatus>, RpcError>;
-    async fn tell_waiting(&self, offset: u32, num: u32, keys: &[&str]) -> Result<Vec<DlStatus>, RpcError>;
-    async fn tell_stopped(&self, offset: u32, num: u32, keys: &[&str]) -> Result<Vec<DlStatus>, RpcError>;
+    async fn tell_waiting(
+        &self,
+        offset: u32,
+        num: u32,
+        keys: &[&str],
+    ) -> Result<Vec<DlStatus>, RpcError>;
+    async fn tell_stopped(
+        &self,
+        offset: u32,
+        num: u32,
+        keys: &[&str],
+    ) -> Result<Vec<DlStatus>, RpcError>;
     async fn tell_status(&self, gid: &str, keys: &[&str]) -> Result<DlStatus, RpcError>;
     async fn pause(&self, gid: &str, force: bool) -> Result<(), RpcError>;
     async fn unpause(&self, gid: &str) -> Result<(), RpcError>;
@@ -204,13 +238,21 @@ impl Aria2Api for RealAria2 {
             .ok_or_else(|| RpcError::Protocol("getVersion missing version".into()))
     }
 
-    async fn add_uri(&self, uris: &[String], opts: &Map<String, Value>) -> Result<String, RpcError> {
+    async fn add_uri(
+        &self,
+        uris: &[String],
+        opts: &Map<String, Value>,
+    ) -> Result<String, RpcError> {
         self.rpc
             .call("aria2.addUri", vec![json!(uris), opts_value(opts)])
             .await
     }
 
-    async fn add_torrent(&self, torrent_b64: &str, opts: &Map<String, Value>) -> Result<String, RpcError> {
+    async fn add_torrent(
+        &self,
+        torrent_b64: &str,
+        opts: &Map<String, Value>,
+    ) -> Result<String, RpcError> {
         self.rpc
             .call(
                 "aria2.addTorrent",
@@ -219,9 +261,16 @@ impl Aria2Api for RealAria2 {
             .await
     }
 
-    async fn add_metalink(&self, metalink_b64: &str, opts: &Map<String, Value>) -> Result<String, RpcError> {
+    async fn add_metalink(
+        &self,
+        metalink_b64: &str,
+        opts: &Map<String, Value>,
+    ) -> Result<String, RpcError> {
         self.rpc
-            .call("aria2.addMetalink", vec![json!(metalink_b64), opts_value(opts)])
+            .call(
+                "aria2.addMetalink",
+                vec![json!(metalink_b64), opts_value(opts)],
+            )
             .await
     }
 
@@ -229,15 +278,31 @@ impl Aria2Api for RealAria2 {
         self.rpc.call("aria2.tellActive", vec![json!(keys)]).await
     }
 
-    async fn tell_waiting(&self, offset: u32, num: u32, keys: &[&str]) -> Result<Vec<DlStatus>, RpcError> {
+    async fn tell_waiting(
+        &self,
+        offset: u32,
+        num: u32,
+        keys: &[&str],
+    ) -> Result<Vec<DlStatus>, RpcError> {
         self.rpc
-            .call("aria2.tellWaiting", vec![json!(offset), json!(num), json!(keys)])
+            .call(
+                "aria2.tellWaiting",
+                vec![json!(offset), json!(num), json!(keys)],
+            )
             .await
     }
 
-    async fn tell_stopped(&self, offset: u32, num: u32, keys: &[&str]) -> Result<Vec<DlStatus>, RpcError> {
+    async fn tell_stopped(
+        &self,
+        offset: u32,
+        num: u32,
+        keys: &[&str],
+    ) -> Result<Vec<DlStatus>, RpcError> {
         self.rpc
-            .call("aria2.tellStopped", vec![json!(offset), json!(num), json!(keys)])
+            .call(
+                "aria2.tellStopped",
+                vec![json!(offset), json!(num), json!(keys)],
+            )
             .await
     }
 
@@ -248,8 +313,15 @@ impl Aria2Api for RealAria2 {
     }
 
     async fn pause(&self, gid: &str, force: bool) -> Result<(), RpcError> {
-        let method = if force { "aria2.forcePause" } else { "aria2.pause" };
-        self.rpc.call::<Value>(method, vec![json!(gid)]).await.map(|_| ())
+        let method = if force {
+            "aria2.forcePause"
+        } else {
+            "aria2.pause"
+        };
+        self.rpc
+            .call::<Value>(method, vec![json!(gid)])
+            .await
+            .map(|_| ())
     }
 
     async fn unpause(&self, gid: &str) -> Result<(), RpcError> {
@@ -260,8 +332,15 @@ impl Aria2Api for RealAria2 {
     }
 
     async fn remove(&self, gid: &str, force: bool) -> Result<(), RpcError> {
-        let method = if force { "aria2.forceRemove" } else { "aria2.remove" };
-        self.rpc.call::<Value>(method, vec![json!(gid)]).await.map(|_| ())
+        let method = if force {
+            "aria2.forceRemove"
+        } else {
+            "aria2.remove"
+        };
+        self.rpc
+            .call::<Value>(method, vec![json!(gid)])
+            .await
+            .map(|_| ())
     }
 
     async fn remove_result(&self, gid: &str) -> Result<(), RpcError> {
@@ -283,7 +362,10 @@ impl Aria2Api for RealAria2 {
     }
 
     async fn shutdown(&self) -> Result<(), RpcError> {
-        self.rpc.call::<Value>("aria2.shutdown", vec![]).await.map(|_| ())
+        self.rpc
+            .call::<Value>("aria2.shutdown", vec![])
+            .await
+            .map(|_| ())
     }
 }
 

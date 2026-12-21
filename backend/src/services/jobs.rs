@@ -92,7 +92,9 @@ pub fn validate_dir(dir: &str) -> Result<(), AppError> {
         return Err(AppError::BadRequest("dir is too long".into()));
     }
     if dir.starts_with('/') || dir.contains('\\') || dir.contains('\0') || dir.contains(':') {
-        return Err(AppError::BadRequest("dir must be a relative POSIX path".into()));
+        return Err(AppError::BadRequest(
+            "dir must be a relative POSIX path".into(),
+        ));
     }
     for seg in dir.split('/') {
         if seg.is_empty() || seg == "." || seg == ".." {
@@ -114,9 +116,11 @@ pub fn validate_options(opts: &Map<String, Value>) -> Result<(), AppError> {
                 let s = v
                     .as_str()
                     .ok_or_else(|| AppError::BadRequest("options.out must be a string".into()))?;
-                validate_basename(s).map_err(|_| {
-                    AppError::BadRequest("options.out must be a plain file name".into())
-                })?;
+                if !validate_basename(s) {
+                    return Err(AppError::BadRequest(
+                        "options.out must be a plain file name".into(),
+                    ));
+                }
             }
             "split" | "maxConnectionPerServer" | "seedTime" | "maxDownloadLimit" => {
                 let ok = match v {
@@ -166,18 +170,14 @@ pub fn validate_options(opts: &Map<String, Value>) -> Result<(), AppError> {
     Ok(())
 }
 
-pub fn validate_basename(name: &str) -> Result<(), ()> {
-    if name.is_empty()
+pub fn validate_basename(name: &str) -> bool {
+    !(name.is_empty()
         || name == "."
         || name == ".."
         || name.contains('/')
         || name.contains('\\')
         || name.contains('\0')
-        || name.len() > 255
-    {
-        return Err(());
-    }
-    Ok(())
+        || name.len() > 255)
 }
 
 pub fn validate_timezone(tz: &str) -> Result<(), AppError> {
@@ -277,8 +277,9 @@ pub fn create_job(state: &AppState, input: NewJob) -> Result<Job, AppError> {
                     }
                 }
                 Kind::Metalink => {
-                    let head = String::from_utf8_lossy(&upload.bytes[..upload.bytes.len().min(2048)])
-                        .to_ascii_lowercase();
+                    let head =
+                        String::from_utf8_lossy(&upload.bytes[..upload.bytes.len().min(2048)])
+                            .to_ascii_lowercase();
                     if !head.contains("<metalink") {
                         return Err(AppError::BadRequest(
                             "metalink file must be XML containing <metalink".into(),
@@ -287,7 +288,11 @@ pub fn create_job(state: &AppState, input: NewJob) -> Result<Job, AppError> {
                 }
                 _ => {}
             }
-            let ext = if kind == Kind::Torrent { "torrent" } else { "metalink" };
+            let ext = if kind == Kind::Torrent {
+                "torrent"
+            } else {
+                "metalink"
+            };
             let uploads = state.config.uploads_dir();
             std::fs::create_dir_all(&uploads)
                 .map_err(|e| AppError::Internal(format!("cannot create uploads dir: {e}")))?;
@@ -306,10 +311,7 @@ pub fn create_job(state: &AppState, input: NewJob) -> Result<Job, AppError> {
         }
     }
 
-    let scheduled_future = match input.scheduled_at {
-        Some(ts) if ts > now => true,
-        _ => false,
-    };
+    let scheduled_future = matches!(input.scheduled_at, Some(ts) if ts > now);
     if input.repeat.is_some() && !scheduled_future {
         return Err(AppError::BadRequest(
             "repeat requires a scheduledAt in the future".into(),
@@ -404,50 +406,51 @@ pub async fn resume_job(state: &Arc<AppState>, id: &str) -> Result<Job, AppError
         let active = db::active_count(&db)?;
         (s.queue_paused, s.max_concurrent, active)
     };
-    if !queue_paused && active < max_concurrent {
-        if let Some(g) = gid.as_deref() {
-            match state.aria2.unpause(g).await {
-                Ok(()) => {
-                    let updated = {
-                        let db = lock_db(&state.db)?;
-                        let mut j = db::get_job(&db, id)?.ok_or(AppError::NotFound)?;
-                        j.status = Status::Downloading;
-                        j.aria2_status = Some("active".into());
-                        if j.started_at.is_none() {
-                            j.started_at = Some(now);
-                        }
-                        j.updated_at = now;
-                        db::update_job(&db, &j)?;
-                        j
-                    };
-                    drop(dispatch_guard);
-                    state.emit_job(&updated);
-                    state.emit_overview();
-                    state.notify_poll();
-                    state.notify_dispatch();
-                    return Ok(state.with_live(updated));
-                }
-                Err(e) => {
-                    // GID vanished: clear it and re-queue so the dispatcher re-submits
-                    // from the persisted source.
-                    tracing::warn!("unpause failed for job {id}: {e}; re-queueing");
-                    let updated = {
-                        let db = lock_db(&state.db)?;
-                        let mut j = db::get_job(&db, id)?.ok_or(AppError::NotFound)?;
-                        j.status = Status::Queued;
-                        j.aria2_gid = None;
-                        j.aria2_status = None;
-                        j.updated_at = now;
-                        db::update_job(&db, &j)?;
-                        j
-                    };
-                    drop(dispatch_guard);
-                    state.emit_job(&updated);
-                    state.emit_overview();
-                    state.notify_dispatch();
-                    state.notify_poll();
-                    return Ok(state.with_live(updated));
-                }
+    if !queue_paused
+        && active < max_concurrent
+        && let Some(g) = gid.as_deref()
+    {
+        match state.aria2.unpause(g).await {
+            Ok(()) => {
+                let updated = {
+                    let db = lock_db(&state.db)?;
+                    let mut j = db::get_job(&db, id)?.ok_or(AppError::NotFound)?;
+                    j.status = Status::Downloading;
+                    j.aria2_status = Some("active".into());
+                    if j.started_at.is_none() {
+                        j.started_at = Some(now);
+                    }
+                    j.updated_at = now;
+                    db::update_job(&db, &j)?;
+                    j
+                };
+                drop(dispatch_guard);
+                state.emit_job(&updated);
+                state.emit_overview();
+                state.notify_poll();
+                state.notify_dispatch();
+                return Ok(state.with_live(updated));
+            }
+            Err(e) => {
+                // GID vanished: clear it and re-queue so the dispatcher re-submits
+                // from the persisted source.
+                tracing::warn!("unpause failed for job {id}: {e}; re-queueing");
+                let updated = {
+                    let db = lock_db(&state.db)?;
+                    let mut j = db::get_job(&db, id)?.ok_or(AppError::NotFound)?;
+                    j.status = Status::Queued;
+                    j.aria2_gid = None;
+                    j.aria2_status = None;
+                    j.updated_at = now;
+                    db::update_job(&db, &j)?;
+                    j
+                };
+                drop(dispatch_guard);
+                state.emit_job(&updated);
+                state.emit_overview();
+                state.notify_dispatch();
+                state.notify_poll();
+                return Ok(state.with_live(updated));
             }
         }
     }
@@ -653,21 +656,27 @@ pub async fn delete_job(
     let mut deleted = Vec::new();
     if delete_files
         && let Some(name) = job.name.as_deref()
-        && validate_basename(name).is_ok()
+        && validate_basename(name)
     {
         let overlap = {
             let db = lock_db(&state.db)?;
             let others = db::list_jobs(&db, None)?;
-            others.iter().any(|o| {
-                o.id != job.id && o.dir == job.dir && o.name.as_deref() == Some(name)
-            })
+            others
+                .iter()
+                .any(|o| o.id != job.id && o.dir == job.dir && o.name.as_deref() == Some(name))
         };
         if !overlap {
             let base = state.config.download_dir.clone();
             let path = base.join(&job.dir).join(name);
             if path.starts_with(&base) {
-                for candidate in [path.clone(), PathBuf::from(format!("{}.aria2", path.display()))] {
-                    if candidate.starts_with(&base) && candidate.is_file() && std::fs::remove_file(&candidate).is_ok() {
+                for candidate in [
+                    path.clone(),
+                    PathBuf::from(format!("{}.aria2", path.display())),
+                ] {
+                    if candidate.starts_with(&base)
+                        && candidate.is_file()
+                        && std::fs::remove_file(&candidate).is_ok()
+                    {
                         deleted.push(candidate.to_string_lossy().into_owned());
                     }
                 }
@@ -736,10 +745,22 @@ pub struct SettingsPatch {
 
 pub async fn apply_settings_to_aria2(state: &AppState, settings: &Settings) {
     let mut opts = Map::new();
-    opts.insert("max-overall-download-limit".into(), Value::String(settings.max_overall_download_limit.to_string()));
-    opts.insert("max-overall-upload-limit".into(), Value::String(settings.max_overall_upload_limit.to_string()));
-    opts.insert("seed-time".into(), Value::String(settings.seed_time.to_string()));
-    opts.insert("max-concurrent-downloads".into(), Value::String("64".into()));
+    opts.insert(
+        "max-overall-download-limit".into(),
+        Value::String(settings.max_overall_download_limit.to_string()),
+    );
+    opts.insert(
+        "max-overall-upload-limit".into(),
+        Value::String(settings.max_overall_upload_limit.to_string()),
+    );
+    opts.insert(
+        "seed-time".into(),
+        Value::String(settings.seed_time.to_string()),
+    );
+    opts.insert(
+        "max-concurrent-downloads".into(),
+        Value::String("64".into()),
+    );
     if let Err(e) = state.aria2.change_global_option(&opts).await {
         tracing::warn!("failed to apply settings to aria2: {e}");
     }
@@ -749,7 +770,10 @@ pub async fn apply_settings_to_aria2(state: &AppState, settings: &Settings) {
 pub fn job_to_aria2_options(state: &AppState, job: &Job) -> Map<String, Value> {
     let mut opts = Map::new();
     let dir = state.config.download_dir.join(&job.dir);
-    opts.insert("dir".into(), Value::String(dir.to_string_lossy().into_owned()));
+    opts.insert(
+        "dir".into(),
+        Value::String(dir.to_string_lossy().into_owned()),
+    );
     for (k, v) in &job.options {
         if let Some(aria_key) = option_to_aria2(k) {
             opts.insert(aria_key.to_string(), v.clone());
@@ -783,7 +807,11 @@ pub fn apply_dl_progress(job: &mut Job, dl: &DlStatus, now: i64) -> bool {
         changed = true;
     }
     let st = dl.status_str();
-    let ariast = if st.is_empty() { None } else { Some(st.to_string()) };
+    let ariast = if st.is_empty() {
+        None
+    } else {
+        Some(st.to_string())
+    };
     if job.aria2_status != ariast {
         job.aria2_status = ariast;
         changed = true;
@@ -833,7 +861,11 @@ mod tests {
             (Status::Paused, Action::Cancel, Status::Canceled),
         ];
         for (from, action, to) in legal {
-            assert_eq!(next_status(from, action).unwrap(), to, "{from:?} {action:?}");
+            assert_eq!(
+                next_status(from, action).unwrap(),
+                to,
+                "{from:?} {action:?}"
+            );
         }
         let illegal = [
             (Status::Completed, Action::Cancel),
@@ -849,7 +881,10 @@ mod tests {
         ];
         for (from, action) in illegal {
             let err = next_status(from, action).unwrap_err();
-            assert!(matches!(err, AppError::InvalidState(_)), "{from:?} {action:?}");
+            assert!(
+                matches!(err, AppError::InvalidState(_)),
+                "{from:?} {action:?}"
+            );
         }
     }
 
@@ -857,7 +892,9 @@ mod tests {
     fn dir_validation() {
         assert!(validate_dir("").is_ok());
         assert!(validate_dir("movies/action").is_ok());
-        for bad in ["/abs", "../up", "a/../b", "a//b", "a\\b", "./a", "a/.", "c:foo"] {
+        for bad in [
+            "/abs", "../up", "a/../b", "a//b", "a\\b", "./a", "a/.", "c:foo",
+        ] {
             assert!(validate_dir(bad).is_err(), "{bad} should be rejected");
         }
     }
@@ -869,15 +906,20 @@ mod tests {
         assert!(validate_options(&ok).is_ok());
         let bad: Map<String, Value> = serde_json::from_value(json!({"dir":"/etc"})).unwrap();
         assert!(validate_options(&bad).is_err());
-        let bad_out: Map<String, Value> = serde_json::from_value(json!({"out":"../escape"})).unwrap();
+        let bad_out: Map<String, Value> =
+            serde_json::from_value(json!({"out":"../escape"})).unwrap();
         assert!(validate_options(&bad_out).is_err());
-        let bad_split: Map<String, Value> = serde_json::from_value(json!({"split":"five"})).unwrap();
+        let bad_split: Map<String, Value> =
+            serde_json::from_value(json!({"split":"five"})).unwrap();
         assert!(validate_options(&bad_split).is_err());
     }
 
     #[test]
     fn uri_validation() {
-        let ok = vec!["https://example.com/a".to_string(), "http://mirror/b".to_string()];
+        let ok = vec![
+            "https://example.com/a".to_string(),
+            "http://mirror/b".to_string(),
+        ];
         assert!(validate_uris(Kind::Uri, &ok).is_ok());
         assert!(validate_uris(Kind::Uri, &[]).is_err());
         assert!(validate_uris(Kind::Uri, &["file:///etc/passwd".into()]).is_err());

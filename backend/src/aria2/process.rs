@@ -169,7 +169,10 @@ pub async fn supervise(state: Arc<AppState>, initial_child: Child) {
                 }
                 res = c.wait() => res,
             };
-            if state.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+            if state
+                .shutting_down
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
                 break;
             }
             match status {

@@ -38,7 +38,12 @@ impl TestEnv {
         let fake = FakeAria2::new();
         let state = AppState::new(conn, Arc::new(fake.clone()) as Arc<dyn Aria2Api>, config);
         let app = api::build_router(state.clone());
-        Self { state, fake, app, _tmp: tmp }
+        Self {
+            state,
+            fake,
+            app,
+            _tmp: tmp,
+        }
     }
 
     async fn req(
@@ -73,24 +78,32 @@ impl TestEnv {
                 Body::from(v.to_string())
             }
             None => {
-                if matches!(method, Method::POST | Method::PUT | Method::PATCH | Method::DELETE)
-                    && !has_ct
+                if matches!(
+                    method,
+                    Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+                ) && !has_ct
                 {
                     b = b.header("content-type", "application/json");
                 }
                 Body::empty()
             }
         };
-        let resp = self.app.clone().oneshot(b.body(body).unwrap()).await.unwrap();
+        let resp = self
+            .app
+            .clone()
+            .oneshot(b.body(body).unwrap())
+            .await
+            .unwrap();
         let status = resp.status();
         let headers = resp.headers().clone();
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let value: Value = if bytes.is_empty() {
             Value::Null
         } else {
-            serde_json::from_slice(&bytes).unwrap_or_else(|_| {
-                Value::String(String::from_utf8_lossy(&bytes).into_owned())
-            })
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
         };
         (status, value, headers)
     }
@@ -161,7 +174,10 @@ async fn live_progress_events_and_completion() {
     match &env.fake.add_calls()[0] {
         FakeCall::AddUri { uris, opts } => {
             assert_eq!(uris, &vec!["http://example.com/file.bin".to_string()]);
-            assert_eq!(norm_path(opts["dir"].as_str().unwrap()), fake_context(&env.state.config.download_dir));
+            assert_eq!(
+                norm_path(opts["dir"].as_str().unwrap()),
+                fake_context(&env.state.config.download_dir)
+            );
         }
         other => panic!("unexpected {other:?}"),
     }
@@ -169,7 +185,7 @@ async fn live_progress_events_and_completion() {
     // progress update via poller
     env.fake.set_progress("gid1", 1000, 250, 512, 4);
     env.poll().await;
-    let (st, v, _) = env.req(Method::GET, &format!("/api/jobs"), None).await;
+    let (st, v, _) = env.req(Method::GET, "/api/jobs", None).await;
     assert_eq!(st, StatusCode::OK);
     let arr = v.as_array().unwrap();
     let j = arr.iter().find(|x| x["id"] == job.id.as_str()).unwrap();
@@ -209,9 +225,15 @@ async fn errors_are_recorded_and_retry_resubmits() {
     assert_eq!(j.error_code, Some(3));
     assert_eq!(j.error_message.as_deref(), Some("Resource not found"));
 
-    let history = env.req(Method::GET, "/api/jobs?status=history", None).await.1;
+    let history = env
+        .req(Method::GET, "/api/jobs?status=history", None)
+        .await
+        .1;
     assert_eq!(history.as_array().unwrap().len(), 1);
-    let active = env.req(Method::GET, "/api/jobs?status=active", None).await.1;
+    let active = env
+        .req(Method::GET, "/api/jobs?status=active", None)
+        .await
+        .1;
     assert_eq!(active.as_array().unwrap().len(), 0);
 
     let (st, v, _) = env
@@ -237,8 +259,16 @@ async fn errors_are_recorded_and_retry_resubmits() {
     assert_eq!(canceled.status, Status::Canceled);
     assert_eq!(env.db_job(&job.id).await.aria2_gid, None);
     let calls = env.fake.calls();
-    assert!(calls.iter().any(|c| matches!(c, FakeCall::Remove { gid, force: true } if gid == "gid2")));
-    assert!(calls.iter().any(|c| matches!(c, FakeCall::RemoveResult { gid } if gid == "gid2")));
+    assert!(
+        calls
+            .iter()
+            .any(|c| matches!(c, FakeCall::Remove { gid, force: true } if gid == "gid2"))
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|c| matches!(c, FakeCall::RemoveResult { gid } if gid == "gid2"))
+    );
     assert!(env.fake.active_gids().is_empty());
 }
 
@@ -271,7 +301,9 @@ async fn pause_resume_with_slots_and_queued_with_gid_cancel() {
     assert_eq!(env.fake.active_gids(), vec!["gid1"]);
 
     // Pause running job -> paused, frees the slot.
-    let (st, v, _) = env.req(Method::POST, &format!("/api/jobs/{}/pause", j1.id), None).await;
+    let (st, v, _) = env
+        .req(Method::POST, &format!("/api/jobs/{}/pause", j1.id), None)
+        .await;
     assert_eq!(st, StatusCode::OK, "{v}");
     let p: Job = serde_json::from_value(v).unwrap();
     assert_eq!(p.status, Status::Paused);
@@ -281,7 +313,12 @@ async fn pause_resume_with_slots_and_queued_with_gid_cancel() {
     assert_eq!(row.status, Status::Paused);
     assert_eq!(env.fake.waiting_gids(), vec!["gid1"]);
     // forcePause was used
-    assert!(env.fake.calls().iter().any(|c| matches!(c, FakeCall::Pause { gid, force: true } if gid == "gid1")));
+    assert!(
+        env.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Pause { gid, force: true } if gid == "gid1"))
+    );
 
     // Dispatcher starts next queued job in the freed slot.
     env.dispatch().await;
@@ -290,7 +327,9 @@ async fn pause_resume_with_slots_and_queued_with_gid_cancel() {
     assert_eq!(env.fake.active_gids(), vec!["gid2"]);
 
     // Resume j1 with no free slot -> queued, keeps paused GID.
-    let (st, v, _) = env.req(Method::POST, &format!("/api/jobs/{}/resume", j1.id), None).await;
+    let (st, v, _) = env
+        .req(Method::POST, &format!("/api/jobs/{}/resume", j1.id), None)
+        .await;
     assert_eq!(st, StatusCode::OK, "{v}");
     let r: Job = serde_json::from_value(v).unwrap();
     assert_eq!(r.status, Status::Queued);
@@ -303,14 +342,24 @@ async fn pause_resume_with_slots_and_queued_with_gid_cancel() {
 
     // Cancel queued-with-gid must forceRemove + removeResult that paused GID.
     env.fake.clear_calls();
-    let (st, v, _) = env.req(Method::POST, &format!("/api/jobs/{}/cancel", j1.id), None).await;
+    let (st, v, _) = env
+        .req(Method::POST, &format!("/api/jobs/{}/cancel", j1.id), None)
+        .await;
     assert_eq!(st, StatusCode::OK, "{v}");
     let c: Job = serde_json::from_value(v).unwrap();
     assert_eq!(c.status, Status::Canceled);
     assert_eq!(env.db_job(&j1.id).await.aria2_gid, None);
     let calls = env.fake.calls();
-    assert!(calls.iter().any(|x| matches!(x, FakeCall::Remove { gid, force: true } if gid == "gid1")));
-    assert!(calls.iter().any(|x| matches!(x, FakeCall::RemoveResult { gid } if gid == "gid1")));
+    assert!(
+        calls
+            .iter()
+            .any(|x| matches!(x, FakeCall::Remove { gid, force: true } if gid == "gid1"))
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|x| matches!(x, FakeCall::RemoveResult { gid } if gid == "gid1"))
+    );
     assert!(env.fake.waiting_gids().is_empty());
 
     // Complete j2, dispatcher unpauses queued-with-gid j3? j3 has no gid yet; starts it.
@@ -327,14 +376,23 @@ async fn pause_resume_with_slots_and_queued_with_gid_cancel() {
     env.poll().await;
     env.dispatch().await;
     assert_eq!(env.job(&j4.id).await.status, Status::Downloading);
-    let (st, _, _) = env.req(Method::POST, &format!("/api/jobs/{}/pause", j4.id), None).await;
+    let (st, _, _) = env
+        .req(Method::POST, &format!("/api/jobs/{}/pause", j4.id), None)
+        .await;
     assert_eq!(st, StatusCode::OK);
-    let (st, v, _) = env.req(Method::POST, &format!("/api/jobs/{}/resume", j4.id), None).await;
+    let (st, v, _) = env
+        .req(Method::POST, &format!("/api/jobs/{}/resume", j4.id), None)
+        .await;
     assert_eq!(st, StatusCode::OK, "{v}");
     let r: Job = serde_json::from_value(v).unwrap();
     assert_eq!(r.status, Status::Downloading);
     assert!(env.fake.active_gids().contains(&"gid4".to_string()));
-    assert!(env.fake.calls().iter().any(|c| matches!(c, FakeCall::Unpause { gid } if gid == "gid4")));
+    assert!(
+        env.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Unpause { gid } if gid == "gid4"))
+    );
 }
 
 #[tokio::test]
@@ -347,19 +405,35 @@ async fn queue_order_and_global_pause() {
     env.dispatch().await;
     // Order endpoint must be a permutation of all queued ids {b, c}.
     let (st, _, _) = env
-        .req(Method::PUT, "/api/queue/order", Some(json!({"ids":[c.id, b.id]})))
+        .req(
+            Method::PUT,
+            "/api/queue/order",
+            Some(json!({"ids":[c.id, b.id]})),
+        )
         .await;
     assert_eq!(st, StatusCode::OK);
     let (st, _, _) = env
-        .req(Method::PUT, "/api/queue/order", Some(json!({"ids":[c.id, b.id, a.id]})))
+        .req(
+            Method::PUT,
+            "/api/queue/order",
+            Some(json!({"ids":[c.id, b.id, a.id]})),
+        )
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST); // a is downloading, not queued
     let (st, _, _) = env
-        .req(Method::PUT, "/api/queue/order", Some(json!({"ids":[b.id, c.id]})))
+        .req(
+            Method::PUT,
+            "/api/queue/order",
+            Some(json!({"ids":[b.id, c.id]})),
+        )
         .await;
     assert_eq!(st, StatusCode::OK);
     let (st, _, _) = env
-        .req(Method::PUT, "/api/queue/order", Some(json!({"ids":[c.id, b.id]})))
+        .req(
+            Method::PUT,
+            "/api/queue/order",
+            Some(json!({"ids":[c.id, b.id]})),
+        )
         .await;
     assert_eq!(st, StatusCode::OK);
 
@@ -455,9 +529,15 @@ async fn repeating_template_fires_once_and_advances() {
     let tpl = env.job(&t.id).await;
     assert_eq!(tpl.status, Status::Scheduled);
     assert!(tpl.scheduled_at.unwrap() > sa + 3 * 86_400 + 10);
-    assert_eq!(tpl.scheduled_at.unwrap() - t.scheduled_at.unwrap(), 4 * 86_400);
+    assert_eq!(
+        tpl.scheduled_at.unwrap() - t.scheduled_at.unwrap(),
+        4 * 86_400
+    );
 
-    let all = env.req(Method::GET, "/api/jobs?status=queued", None).await.1;
+    let all = env
+        .req(Method::GET, "/api/jobs?status=queued", None)
+        .await
+        .1;
     let arr = all.as_array().unwrap();
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["uris"][0], "http://example.com/r.bin");
@@ -465,7 +545,10 @@ async fn repeating_template_fires_once_and_advances() {
 
     // Firing again at the same instant must not duplicate.
     scheduler::fire_due(&env.state, sa + 3 * 86_400 + 10).await;
-    let all = env.req(Method::GET, "/api/jobs?status=queued", None).await.1;
+    let all = env
+        .req(Method::GET, "/api/jobs?status=queued", None)
+        .await
+        .1;
     assert_eq!(all.as_array().unwrap().len(), 1);
 }
 
@@ -474,13 +557,19 @@ async fn patch_validation_and_edits() {
     let env = TestEnv::new(None).await;
     let now = job_service::now_epoch();
     let (_, v) = env
-        .create_uri_full(json!({"kind":"uri","uris":["http://example.com/p.bin"],"scheduledAt": now + 100}))
+        .create_uri_full(
+            json!({"kind":"uri","uris":["http://example.com/p.bin"],"scheduledAt": now + 100}),
+        )
         .await;
     let j: Job = serde_json::from_value(v).unwrap();
 
     // Patch schedule to another future time.
     let (st, v, _) = env
-        .req(Method::PATCH, &format!("/api/jobs/{}", j.id), Some(json!({"scheduledAt": now + 300, "repeat":"weekly", "timezone":"UTC"})))
+        .req(
+            Method::PATCH,
+            &format!("/api/jobs/{}", j.id),
+            Some(json!({"scheduledAt": now + 300, "repeat":"weekly", "timezone":"UTC"})),
+        )
         .await;
     assert_eq!(st, StatusCode::OK, "{v}");
     let p: Job = serde_json::from_value(v).unwrap();
@@ -490,7 +579,11 @@ async fn patch_validation_and_edits() {
 
     // Patch scheduledAt into the past -> queued immediately, repeat cleared required.
     let (st, v, _) = env
-        .req(Method::PATCH, &format!("/api/jobs/{}", j.id), Some(json!({"scheduledAt": now - 5, "repeat": null})))
+        .req(
+            Method::PATCH,
+            &format!("/api/jobs/{}", j.id),
+            Some(json!({"scheduledAt": now - 5, "repeat": null})),
+        )
         .await;
     assert_eq!(st, StatusCode::OK, "{v}");
     let p: Job = serde_json::from_value(v).unwrap();
@@ -500,13 +593,21 @@ async fn patch_validation_and_edits() {
 
     // repeat without scheduledAt -> 400
     let (st, _, _) = env
-        .req(Method::PATCH, &format!("/api/jobs/{}", j.id), Some(json!({"repeat":"daily"})))
+        .req(
+            Method::PATCH,
+            &format!("/api/jobs/{}", j.id),
+            Some(json!({"repeat":"daily"})),
+        )
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
     // queued job can still be patched (dir/options); once downloading -> 409.
     let (st, v, _) = env
-        .req(Method::PATCH, &format!("/api/jobs/{}", j.id), Some(json!({"dir":"movies","options":{"out":"p.bin"}})))
+        .req(
+            Method::PATCH,
+            &format!("/api/jobs/{}", j.id),
+            Some(json!({"dir":"movies","options":{"out":"p.bin"}})),
+        )
         .await;
     assert_eq!(st, StatusCode::OK, "{v}");
     let p: Job = serde_json::from_value(v).unwrap();
@@ -515,14 +616,21 @@ async fn patch_validation_and_edits() {
     env.dispatch().await;
     assert_eq!(env.job(&j.id).await.status, Status::Downloading);
     let (st, v, _) = env
-        .req(Method::PATCH, &format!("/api/jobs/{}", j.id), Some(json!({"dir":"other"})))
+        .req(
+            Method::PATCH,
+            &format!("/api/jobs/{}", j.id),
+            Some(json!({"dir":"other"})),
+        )
         .await;
     assert_eq!(st, StatusCode::CONFLICT);
     assert_eq!(v["error"]["code"], "invalid_state");
     // Pausing uses dir movies in the add options.
     match &env.fake.add_calls()[0] {
         FakeCall::AddUri { opts, .. } => {
-            assert_eq!(norm_path(opts["dir"].as_str().unwrap()), fake_context(&env.state.config.download_dir.join("movies")));
+            assert_eq!(
+                norm_path(opts["dir"].as_str().unwrap()),
+                fake_context(&env.state.config.download_dir.join("movies"))
+            );
             assert_eq!(opts["out"], "p.bin");
         }
         _ => panic!(),
@@ -550,9 +658,7 @@ async fn validation_errors_and_not_found() {
         assert_eq!(st, StatusCode::BAD_REQUEST, "body {body} -> {v}");
         assert_eq!(v["error"]["code"], "bad_request", "body {body}");
     }
-    let (st, v, _) = env
-        .req(Method::POST, "/api/jobs/nope/pause", None)
-        .await;
+    let (st, v, _) = env.req(Method::POST, "/api/jobs/nope/pause", None).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
     assert_eq!(v["error"]["code"], "not_found");
 
@@ -573,10 +679,17 @@ async fn validation_errors_and_not_found() {
 
     // Unknown option key
     let (st, v) = env
-        .create_uri_full(json!({"kind":"uri","uris":["http://example.com/x"],"options":{"allowOverwrite":true}}))
+        .create_uri_full(
+            json!({"kind":"uri","uris":["http://example.com/x"],"options":{"allowOverwrite":true}}),
+        )
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    assert!(v["error"]["message"].as_str().unwrap().contains("allowOverwrite"));
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("allowOverwrite")
+    );
 }
 
 #[tokio::test]
@@ -608,7 +721,11 @@ async fn settings_apply_live_and_persist() {
     assert_eq!(opts["max-concurrent-downloads"], "64");
 
     let (st, _, _) = env
-        .req(Method::PUT, "/api/settings", Some(json!({"maxConcurrent": 0})))
+        .req(
+            Method::PUT,
+            "/api/settings",
+            Some(json!({"maxConcurrent": 0})),
+        )
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
@@ -627,27 +744,42 @@ async fn multipart_upload_torrent_and_metalink() {
     let boundary = "----TestBoundary123";
     let torrent = b"d4:infod4:name4:testee";
     let mut body = Vec::new();
-    body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"kind\"\r\n\r\ntorrent\r\n").as_bytes());
-    body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"dir\"\r\n\r\ntv\r\n").as_bytes());
+    body.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"kind\"\r\n\r\ntorrent\r\n")
+            .as_bytes(),
+    );
+    body.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"dir\"\r\n\r\ntv\r\n")
+            .as_bytes(),
+    );
     body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test.torrent\"\r\nContent-Type: application/x-bittorrent\r\n\r\n").as_bytes());
     body.extend_from_slice(torrent);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     let req = Request::builder()
         .method(Method::POST)
         .uri("/api/jobs")
-        .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
         .body(Body::from(body))
         .unwrap();
     let resp = env.app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
     let v: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(status, StatusCode::CREATED, "{v}");
     let job: Job = serde_json::from_value(v).unwrap();
     assert_eq!(job.kind, ariawebui::models::Kind::Torrent);
     assert_eq!(job.dir, "tv");
     assert_eq!(job.name.as_deref(), Some("test.torrent"));
-    let stored = env.state.config.uploads_dir().join(format!("{}.torrent", job.id));
+    let stored = env
+        .state
+        .config
+        .uploads_dir()
+        .join(format!("{}.torrent", job.id));
     assert_eq!(std::fs::read(&stored).unwrap(), torrent);
     env.dispatch().await;
     assert!(env.fake.add_calls().iter().any(|c| matches!(c, FakeCall::AddTorrent { opts } if opts["dir"].as_str().unwrap().ends_with("tv"))));
@@ -660,7 +792,10 @@ async fn multipart_upload_torrent_and_metalink() {
     let req = Request::builder()
         .method(Method::POST)
         .uri("/api/jobs")
-        .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
         .body(Body::from(body2))
         .unwrap();
     let resp = env.app.clone().oneshot(req).await.unwrap();
@@ -669,25 +804,40 @@ async fn multipart_upload_torrent_and_metalink() {
     // Metalink upload works.
     let metalink = b"<?xml version=\"1.0\"?><metalink><files/></metalink>";
     let mut body3 = Vec::new();
-    body3.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"kind\"\r\n\r\nmetalink\r\n").as_bytes());
+    body3.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"kind\"\r\n\r\nmetalink\r\n"
+        )
+        .as_bytes(),
+    );
     body3.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test.metalink\"\r\n\r\n").as_bytes());
     body3.extend_from_slice(metalink);
     body3.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     let req = Request::builder()
         .method(Method::POST)
         .uri("/api/jobs")
-        .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
         .body(Body::from(body3))
         .unwrap();
     let resp = env.app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
     let v: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(status, StatusCode::CREATED, "{v}");
     let job: Job = serde_json::from_value(v).unwrap();
     assert_eq!(job.kind, ariawebui::models::Kind::Metalink);
     env.dispatch().await;
-    assert!(env.fake.add_calls().iter().any(|c| matches!(c, FakeCall::AddMetalink { .. })));
+    assert!(
+        env.fake
+            .add_calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::AddMetalink { .. }))
+    );
 }
 
 #[tokio::test]
@@ -711,7 +861,11 @@ async fn delete_job_and_optional_files() {
         ariawebui::db::insert_job(&db, &dup).unwrap();
     }
     let (st, v, _) = env
-        .req(Method::DELETE, &format!("/api/jobs/{}?deleteFiles=true", j.id), None)
+        .req(
+            Method::DELETE,
+            &format!("/api/jobs/{}?deleteFiles=true", j.id),
+            None,
+        )
         .await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(v["filesDeleted"].as_array().unwrap().len(), 0);
@@ -764,16 +918,29 @@ async fn auth_flow_cookies_and_csrf() {
 
     // wrong password
     let (st, _, _) = env
-        .req(Method::POST, "/api/auth/login", Some(json!({"password":"wrong"})))
+        .req(
+            Method::POST,
+            "/api/auth/login",
+            Some(json!({"password":"wrong"})),
+        )
         .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 
     // right password -> cookie
     let (st, _, headers) = env
-        .req(Method::POST, "/api/auth/login", Some(json!({"password":"s3cret"})))
+        .req(
+            Method::POST,
+            "/api/auth/login",
+            Some(json!({"password":"s3cret"})),
+        )
         .await;
     assert_eq!(st, StatusCode::NO_CONTENT);
-    let set_cookie = headers.get("set-cookie").unwrap().to_str().unwrap().to_string();
+    let set_cookie = headers
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
     assert!(set_cookie.contains("ariawebui_session="));
     assert!(set_cookie.contains("HttpOnly"));
     assert!(set_cookie.contains("SameSite=Lax"));
@@ -798,7 +965,14 @@ async fn auth_flow_cookies_and_csrf() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    assert!(resp.headers().get("content-type").unwrap().to_str().unwrap().starts_with("text/event-stream"));
+    assert!(
+        resp.headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("text/event-stream")
+    );
 
     // create with cookie works; CSRF rejects form content type.
     let (st, _, _) = env
@@ -822,7 +996,12 @@ async fn auth_flow_cookies_and_csrf() {
 
     // logout invalidates the cookie
     let (st, _, _) = env
-        .req_headers(Method::POST, "/api/auth/logout", None, &[("cookie", &cookie)])
+        .req_headers(
+            Method::POST,
+            "/api/auth/logout",
+            None,
+            &[("cookie", &cookie)],
+        )
         .await;
     assert_eq!(st, StatusCode::NO_CONTENT);
     let (st, _, _) = env
@@ -839,15 +1018,21 @@ async fn no_password_allows_everything() {
     let resp = env
         .app
         .clone()
-        .oneshot(Request::builder().uri("/api/events").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/api/events")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    assert!(resp
-        .headers()
-        .get("content-type")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .starts_with("text/event-stream"));
+    assert!(
+        resp.headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("text/event-stream")
+    );
 }

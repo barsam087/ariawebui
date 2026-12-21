@@ -38,7 +38,9 @@ async fn main() {
 
 fn init_tracing() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-        EnvFilter::new("info,ariawebui=info,tower_http=warn,reqwest=warn,hyper=warn,hyper_util=warn")
+        EnvFilter::new(
+            "info,ariawebui=info,tower_http=warn,reqwest=warn,hyper=warn,hyper_util=warn",
+        )
     });
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -61,15 +63,15 @@ async fn run_serve() -> anyhow::Result<()> {
     db::seed_settings(&conn, config.max_concurrent).context("seeding settings")?;
 
     let secret = process::bootstrap_secret(&config).context("bootstrapping aria2 RPC secret")?;
-    let gateway = Arc::new(
-        RealAria2::new(config.rpc_port, secret.clone()).map_err(|e| anyhow::anyhow!(e))?,
-    );
+    let gateway =
+        Arc::new(RealAria2::new(config.rpc_port, secret.clone()).map_err(|e| anyhow::anyhow!(e))?);
     let state = AppState::new(conn, gateway.clone(), config.clone());
     if state.auth.password.is_none() {
         warn!("APP_PASSWORD is not set: the API is unauthenticated; use only on a trusted LAN");
     }
 
-    let child = process::spawn_aria2(&config, &secret).context("spawning aria2c (is it on PATH?)")?;
+    let child =
+        process::spawn_aria2(&config, &secret).context("spawning aria2c (is it on PATH?)")?;
     match process::wait_ready(gateway.as_ref(), Duration::from_secs(15)).await {
         Ok(v) => {
             info!("aria2c ready (version {v})");
@@ -95,10 +97,7 @@ async fn run_serve() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", config.app_port))
         .await
         .with_context(|| format!("binding 0.0.0.0:{}", config.app_port))?;
-    info!(
-        "AriaWebUI listening on 0.0.0.0:{}",
-        config.app_port
-    );
+    info!("AriaWebUI listening on 0.0.0.0:{}", config.app_port);
 
     let shutdown_state = state.clone();
     let server = axum::serve(listener, app).with_graceful_shutdown(async move {
@@ -151,7 +150,11 @@ async fn run_healthcheck() -> i32 {
     else {
         return 1;
     };
-    match client.get(format!("http://127.0.0.1:{port}/api/health")).send().await {
+    match client
+        .get(format!("http://127.0.0.1:{port}/api/health"))
+        .send()
+        .await
+    {
         Ok(resp) if resp.status().is_success() => 0,
         _ => 1,
     }

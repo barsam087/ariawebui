@@ -39,7 +39,8 @@ impl Config {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(6800),
             rpc_secret: env_nonempty("ARIA2_RPC_SECRET"),
-            cookie_secure: env_nonempty("APP_COOKIE_SECURE").is_some_and(|v| v == "1" || v == "true"),
+            cookie_secure: env_nonempty("APP_COOKIE_SECURE")
+                .is_some_and(|v| v == "1" || v == "true"),
             poll_interval_ms: 1000,
         }
     }

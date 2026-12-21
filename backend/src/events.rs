@@ -3,8 +3,13 @@ use serde_json::{Value, json};
 
 #[derive(Clone, Debug)]
 pub enum Event {
-    Jobs { jobs: Vec<Job>, removed: Vec<String> },
-    Stats { overview: Overview },
+    Jobs {
+        jobs: Vec<Job>,
+        removed: Vec<String>,
+    },
+    Stats {
+        overview: Overview,
+    },
     Resync,
 }
 
