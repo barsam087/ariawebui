@@ -76,13 +76,21 @@ impl RpcClient {
             .await
             .map_err(|e| RpcError::Transport(e.to_string()))?;
         let status = resp.status();
-        if !status.is_success() {
-            return Err(RpcError::Protocol(format!("HTTP status {status}")));
-        }
-        let mut value: Value = resp
-            .json()
+        // aria2 answers JSON-RPC errors (e.g. "GID ... is not found") with HTTP 400 and a
+        // JSON-RPC error body, so parse the body before looking at the HTTP status.
+        let text = resp
+            .text()
             .await
-            .map_err(|e| RpcError::Protocol(format!("invalid JSON response: {e}")))?;
+            .map_err(|e| RpcError::Protocol(format!("cannot read response body: {e}")))?;
+        let mut value: Value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(e) => {
+                if !status.is_success() {
+                    return Err(RpcError::Protocol(format!("HTTP status {status}")));
+                }
+                return Err(RpcError::Protocol(format!("invalid JSON response: {e}")));
+            }
+        };
         if let Some(err) = value.get("error").and_then(|e| e.as_object()) {
             let code = err.get("code").and_then(|c| c.as_i64()).unwrap_or(-1);
             let message = err
@@ -91,6 +99,9 @@ impl RpcClient {
                 .unwrap_or("unknown aria2 error")
                 .to_string();
             return Err(RpcError::Aria2 { code, message });
+        }
+        if !status.is_success() {
+            return Err(RpcError::Protocol(format!("HTTP status {status}")));
         }
         let result = value
             .get_mut("result")
@@ -178,6 +189,36 @@ mod tests {
             _ => panic!("wrong error"),
         }
         assert!(err.is_gid_not_found());
+    }
+
+    #[tokio::test]
+    async fn maps_rpc_error_sent_with_http_400() {
+        // Real aria2 replies HTTP 400 for JSON-RPC errors such as unknown GIDs.
+        let (client, _) = mock_client(
+            json!({"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"GID#abc is not found"}}),
+            400,
+        )
+        .await;
+        let err = client
+            .call::<Value>("aria2.tellStatus", vec![json!("abc")])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, RpcError::Aria2 { code: 1, .. }),
+            "got {err:?}"
+        );
+        assert!(err.is_gid_not_found());
+    }
+
+    #[tokio::test]
+    async fn non_json_error_body_is_protocol_error() {
+        let (client, seen) = mock_client(json!("plain"), 502).await;
+        let err = client
+            .call::<Value>("aria2.getVersion", vec![])
+            .await
+            .unwrap_err();
+        let _ = seen;
+        assert!(matches!(err, RpcError::Protocol(_)), "got {err:?}");
     }
 
     #[tokio::test]

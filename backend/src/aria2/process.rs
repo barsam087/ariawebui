@@ -75,6 +75,9 @@ pub fn build_args(config: &Config, secret: &str, app_pid: u32, conf_exists: bool
         format!("--rpc-secret={secret}"),
         format!("--dir={}", config.download_dir.to_string_lossy()),
         "--continue=true".to_string(),
+        // Persist *.aria2 control files every second so a hard kill loses at most
+        // ~1 s of progress and aria2 resumes with an HTTP Range request.
+        "--auto-save-interval=1".to_string(),
         "--disk-cache=4M".to_string(),
         "--max-concurrent-downloads=64".to_string(),
         "--max-download-result=200".to_string(),
@@ -244,6 +247,7 @@ mod tests {
             "--rpc-secret=abc123",
             "--dir=/downloads",
             "--continue=true",
+            "--auto-save-interval=1",
             "--disk-cache=4M",
             "--max-concurrent-downloads=64",
             "--max-download-result=200",

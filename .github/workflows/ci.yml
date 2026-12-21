@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: backend (fmt, clippy, test with aria2)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install aria2 (for real-aria2 and restart integration tests)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends aria2
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - name: Check that integration tests skip cleanly when aria2c is missing
+        run: |
+          sudo mv /usr/bin/aria2c /usr/bin/aria2c.hidden
+          cargo test --locked --test aria2_it --test restart_it
+          sudo mv /usr/bin/aria2c.hidden /usr/bin/aria2c
+
+  frontend:
+    name: frontend (typecheck + build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run build
+      - name: Bundle budget (raw JS <= 600 KB)
+        run: |
+          total=$(cat dist/assets/*.js | wc -c)
+          echo "raw JS bundle: $total bytes"
+          test "$total" -le 600000
+
+  docker:
+    name: docker image (build, size gate, smoke)
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t ariawebui:local .
+      - name: Size gate (<= 60 MB on disk)
+        run: |
+          size=$(docker image inspect --format '{{.Size}}' ariawebui:local)
+          echo "image size: $size bytes ($(awk "BEGIN {printf \"%.1f\", $size/1000000}") MB)"
+          test "$size" -le 60000000
+      - name: Runtime smoke test (healthcheck + auth gate)
+        run: |
+          docker run -d --name ariawebui-smoke -p 18080:8080 \
+            -e APP_PASSWORD=smoke-secret ariawebui:local
+          ok=0
+          for _ in $(seq 1 30); do
+            if docker exec ariawebui-smoke ariawebui healthcheck; then ok=1; break; fi
+            sleep 1
+          done
+          test "$ok" = "1"
+          # No password supplied -> 401 on API and SSE.
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/jobs)" = "401"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/events)" = "401"
+          # Login, then the API works, then logout invalidates the session.
+          curl -s -c /tmp/cookies.txt -H 'Content-Type: application/json' \
+            -d '{"password":"smoke-secret"}' http://127.0.0.1:18080/api/auth/login
+          test "$(curl -s -b /tmp/cookies.txt -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/jobs)" = "200"
+          curl -s -b /tmp/cookies.txt -X POST -H 'Content-Type: application/json' \
+            -d '{}' http://127.0.0.1:18080/api/auth/logout
+          test "$(curl -s -b /tmp/cookies.txt -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/jobs)" = "401"
+          docker rm -f ariawebui-smoke

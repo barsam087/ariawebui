@@ -1,7 +1,7 @@
 # AriaWebUI — Project Brief & Stack Decisions
 
-> **Status:** greenfield. This directory is empty (except this README); nothing is implemented yet.
-> **Audience:** the next agent (or developer) picking this up. Read this fully before writing code.
+> **Status:** implemented — see [PLAN.md](PLAN.md) for the phased plan / verification record and [USAGE.md](USAGE.md) for quick start, configuration, backups, and security notes.
+> **Audience:** originally written as the brief for the implementing agent; kept as the stack/spec reference. New users should start with [USAGE.md](USAGE.md).
 > **Implementation plan:** see [PLAN.md](PLAN.md) for the phase-by-phase execution plan (contracts, task checklists, verification gates).
 > **One-liner:** a simple, self-hosted web UI for [aria2](https://github.com/aria2/aria2) with persistent download queues and scheduled downloads, shipped as **one small Docker container** that runs both `aria2c` and the web app.
 >
