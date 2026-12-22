@@ -1,6 +1,65 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+/// Plain (untrimmed) queue schedule as stored in SQLite / exposed over JSON.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueSchedule {
+    pub start_minute: u32,
+    pub end_minute: u32,
+    pub days: Vec<u8>,
+    pub timezone: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueStats {
+    pub active: u32,
+    pub waiting: u32,
+    pub stopped: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Queue {
+    pub id: String,
+    pub name: String,
+    pub position: i64,
+    pub paused: bool,
+    pub max_concurrent: Option<u32>,
+    pub schedule: Option<QueueSchedule>,
+    pub stats: QueueStats,
+    pub open_now: bool,
+    pub next_change_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectiveLimits {
+    pub download_limit: u64,
+    pub upload_limit: u64,
+    pub rule_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeedRule {
+    pub id: String,
+    pub name: String,
+    pub position: i64,
+    pub enabled: bool,
+    pub start_minute: u32,
+    pub end_minute: u32,
+    pub days: Vec<u8>,
+    pub timezone: String,
+    pub download_limit: u64,
+    pub upload_limit: u64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -114,6 +173,7 @@ pub struct Job {
     pub uris: Option<Vec<String>>,
     pub name: Option<String>,
     pub dir: String,
+    pub queue_id: String,
     pub options: Map<String, Value>,
     pub status: Status,
     pub position: i64,
@@ -157,6 +217,7 @@ impl Job {
             uris: None,
             name: None,
             dir: String::new(),
+            queue_id: "default".into(),
             options: Map::new(),
             status: Status::Queued,
             position: 0,
@@ -203,6 +264,8 @@ pub struct Overview {
     pub stopped: u32,
     pub queue_paused: bool,
     pub aria2_connected: bool,
+    pub effective_download_limit: u64,
+    pub effective_upload_limit: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -272,6 +335,7 @@ mod tests {
         assert!(v.get("downloadSpeed").is_none());
         assert_eq!(v["kind"], "uri");
         assert_eq!(v["status"], "queued");
+        assert_eq!(v["queueId"], "default");
     }
 
     #[test]

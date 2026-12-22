@@ -15,6 +15,7 @@ export interface Job {
   uris: string[] | null;
   name: string | null;
   dir: string;
+  queueId: string;
   options: Record<string, unknown>;
   status: Status;
   position: number;
@@ -34,6 +35,54 @@ export interface Job {
   seeder?: boolean;
 }
 
+export interface QueueSchedule {
+  startMinute: number;
+  endMinute: number;
+  days: number[];
+  timezone: string;
+}
+
+export interface QueueStats {
+  active: number;
+  waiting: number;
+  stopped: number;
+}
+
+export interface Queue {
+  id: string;
+  name: string;
+  position: number;
+  paused: boolean;
+  maxConcurrent: number | null;
+  schedule: QueueSchedule | null;
+  stats: QueueStats;
+  openNow: boolean;
+  nextChangeAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SpeedRule {
+  id: string;
+  name: string;
+  position: number;
+  enabled: boolean;
+  startMinute: number;
+  endMinute: number;
+  days: number[];
+  timezone: string;
+  downloadLimit: number;
+  uploadLimit: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface EffectiveLimits {
+  downloadLimit: number;
+  uploadLimit: number;
+  ruleId: string | null;
+}
+
 export interface Overview {
   downloadSpeed: number;
   uploadSpeed: number;
@@ -42,6 +91,8 @@ export interface Overview {
   stopped: number;
   queuePaused: boolean;
   aria2Connected: boolean;
+  effectiveDownloadLimit: number;
+  effectiveUploadLimit: number;
 }
 
 export interface Settings {
@@ -60,6 +111,7 @@ export interface Health {
 export interface Snapshot {
   jobs: Job[];
   overview: Overview;
+  queues: Queue[];
 }
 
 export interface JobsDelta {
@@ -67,12 +119,41 @@ export interface JobsDelta {
   removed: string[];
 }
 
+export interface QueuesDelta {
+  queues: Queue[];
+}
+
 export interface CreateJobJson {
   kind: 'uri' | 'magnet';
   uris: string[];
   dir?: string;
+  queueId?: string;
   options?: Record<string, unknown>;
   scheduledAt?: number;
   repeat?: Repeat;
   timezone?: string;
+}
+
+export interface QueueScheduleInput {
+  startMinute: number;
+  endMinute: number;
+  days: number[];
+  timezone: string;
+}
+
+export interface CreateQueueJson {
+  name: string;
+  maxConcurrent?: number | null;
+  schedule?: QueueScheduleInput | null;
+}
+
+export interface CreateSpeedRuleJson {
+  name: string;
+  enabled?: boolean;
+  startMinute: number;
+  endMinute: number;
+  days: number[];
+  timezone: string;
+  downloadLimit?: number;
+  uploadLimit?: number;
 }

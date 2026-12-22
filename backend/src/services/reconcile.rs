@@ -64,7 +64,15 @@ pub fn plan_reconcile(
             if apply_dl_progress(&mut j, d, now) {
                 changed = true;
             }
-            let next_status = if d.status_str() == "paused"
+            let next_status = if orig.status == Status::Queued {
+                // A queued job holding a paused GID waits for the dispatcher; never
+                // promote or unpause it from reconcile.
+                if d.status_str() == "active" {
+                    Status::Downloading
+                } else {
+                    Status::Queued
+                }
+            } else if d.status_str() == "paused"
                 || j.status == Status::Paused
                     && d.status_str() != "active"
                     && d.status_str() != "waiting"

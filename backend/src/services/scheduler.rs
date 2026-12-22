@@ -97,7 +97,7 @@ pub async fn fire_due(state: &Arc<AppState>, now: i64) {
                 child.status = Status::Queued;
                 child.scheduled_at = None;
                 child.repeat = None;
-                child.position = match db::next_position_append(&tx) {
+                child.position = match db::next_position_append(&tx, &job.queue_id) {
                     Ok(p) => p,
                     Err(e) => {
                         tracing::error!("scheduler position failed: {e}");

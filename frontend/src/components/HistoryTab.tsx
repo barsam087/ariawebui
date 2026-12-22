@@ -1,8 +1,16 @@
 import { useMemo } from 'react';
-import type { Job } from '../types';
+import type { Job, Queue } from '../types';
 import { JobRow } from './JobRow';
 
-export function HistoryTab({ jobs }: { jobs: Job[] }) {
+export function HistoryTab({
+  jobs,
+  queues,
+  queueNames,
+}: {
+  jobs: Job[];
+  queues: Queue[];
+  queueNames: Record<string, string>;
+}) {
   const rows = useMemo(
     () =>
       [...jobs].sort(
@@ -27,7 +35,13 @@ export function HistoryTab({ jobs }: { jobs: Job[] }) {
   return (
     <ul className="list-none p-0">
       {rows.map((job) => (
-        <JobRow key={job.id} job={job} now={0} />
+        <JobRow
+          key={job.id}
+          job={job}
+          now={0}
+          queues={queues}
+          queueName={queueNames[job.queueId]}
+        />
       ))}
     </ul>
   );

@@ -1,16 +1,18 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiError, api } from './api';
 import { ActiveTab } from './components/ActiveTab';
 import { AddDownloadForm } from './components/AddDownloadForm';
+import { BandwidthTab } from './components/BandwidthTab';
 import { Header } from './components/Header';
 import { HistoryTab } from './components/HistoryTab';
 import { LoginScreen } from './components/LoginScreen';
+import { QueueManager } from './components/QueueManager';
 import { QueueTab } from './components/QueueTab';
 import { SettingsTab } from './components/SettingsTab';
 import { ToastProvider, useToast } from './components/Toasts';
 import { StoreProvider, useApp } from './store';
 
-type Tab = 'active' | 'queue' | 'history' | 'settings';
+type Tab = 'active' | 'queue' | 'history' | 'bandwidth' | 'settings';
 
 const PANEL_ID = 'main-tabpanel';
 
@@ -35,22 +37,41 @@ function Shell() {
   const push = useToast();
   const [tab, setTab] = useState<Tab>('active');
   const [queuePending, setQueuePending] = useState(false);
+  const [selectedQueueId, setSelectedQueueId] = useState<string>('all');
+  const [manageQueues, setManageQueues] = useState(false);
 
-  const { overview, connected, auth } = state;
+  const { overview, connected, auth, queues } = state;
+
+  // If the selected queue disappears (deleted), fall back to the global view.
+  useEffect(() => {
+    if (selectedQueueId !== 'all' && queues.length > 0 && !queues.some((q) => q.id === selectedQueueId)) {
+      setSelectedQueueId('all');
+    }
+  }, [queues, selectedQueueId]);
+
+  const queueNames = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const q of queues) map[q.id] = q.name;
+    return map;
+  }, [queues]);
 
   const jobs = useMemo(() => Object.values(state.jobs), [state.jobs]);
-  const active = useMemo(
-    () => jobs.filter((j) => j.status === 'downloading' || j.status === 'paused'),
-    [jobs],
+  const scopedJobs = useMemo(
+    () => (selectedQueueId === 'all' ? jobs : jobs.filter((j) => j.queueId === selectedQueueId)),
+    [jobs, selectedQueueId],
   );
-  const queued = useMemo(() => jobs.filter((j) => j.status === 'queued'), [jobs]);
-  const scheduled = useMemo(() => jobs.filter((j) => j.status === 'scheduled'), [jobs]);
+  const active = useMemo(
+    () => scopedJobs.filter((j) => j.status === 'downloading' || j.status === 'paused'),
+    [scopedJobs],
+  );
+  const queued = useMemo(() => scopedJobs.filter((j) => j.status === 'queued'), [scopedJobs]);
+  const scheduled = useMemo(() => scopedJobs.filter((j) => j.status === 'scheduled'), [scopedJobs]);
   const history = useMemo(
     () =>
-      jobs.filter(
+      scopedJobs.filter(
         (j) => j.status === 'completed' || j.status === 'failed' || j.status === 'canceled',
       ),
-    [jobs],
+    [scopedJobs],
   );
 
   const setQueuePaused = useCallback(
@@ -82,6 +103,7 @@ function Shell() {
     { id: 'active', label: 'Active', count: active.length },
     { id: 'queue', label: 'Queue', count: queued.length + scheduled.length },
     { id: 'history', label: 'History', count: history.length },
+    { id: 'bandwidth', label: 'Bandwidth' },
     { id: 'settings', label: 'Settings' },
   ];
 
@@ -91,6 +113,10 @@ function Shell() {
         <Header
           overview={overview}
           connected={connected}
+          queues={queues}
+          selectedQueueId={selectedQueueId}
+          onSelectQueue={setSelectedQueueId}
+          onManageQueues={() => setManageQueues(true)}
           onPauseQueue={() => void setQueuePaused(true)}
           onResumeQueue={() => void setQueuePaused(false)}
           onOpenSettings={openSettings}
@@ -128,7 +154,7 @@ function Shell() {
                   </span>
                   <span>
                     <strong className="font-semibold">Queue paused.</strong> Running downloads
-                    continue; no new job starts until you resume.
+                    continue; no new job starts in any queue until you resume.
                   </span>
                 </span>
                 <button
@@ -145,7 +171,9 @@ function Shell() {
         )}
 
         <main className="mt-5 space-y-5">
-          <AddDownloadForm />
+          <AddDownloadForm
+            defaultQueueId={selectedQueueId === 'all' ? undefined : selectedQueueId}
+          />
 
           <section className="rounded-[5px] border border-line bg-sheet shadow-[0_1px_0_rgba(20,34,45,0.04)]">
             <div
@@ -191,9 +219,22 @@ function Shell() {
               aria-labelledby={`tab-${tab}`}
               className="min-h-[12rem]"
             >
-              {tab === 'active' && <ActiveTab jobs={active} />}
-              {tab === 'queue' && <QueueTab queued={queued} scheduled={scheduled} />}
-              {tab === 'history' && <HistoryTab jobs={history} />}
+              {tab === 'active' && (
+                <ActiveTab jobs={active} queues={queues} queueNames={queueNames} />
+              )}
+              {tab === 'queue' && (
+                <QueueTab
+                  queued={queued}
+                  scheduled={scheduled}
+                  queues={queues}
+                  queueNames={queueNames}
+                  selectedQueueId={selectedQueueId}
+                />
+              )}
+              {tab === 'history' && (
+                <HistoryTab jobs={history} queues={queues} queueNames={queueNames} />
+              )}
+              {tab === 'bandwidth' && <BandwidthTab />}
               {tab === 'settings' && <SettingsTab />}
             </div>
           </section>
@@ -207,6 +248,7 @@ function Shell() {
           </span>
         </footer>
       </div>
+      <QueueManager open={manageQueues} onClose={() => setManageQueues(false)} />
     </div>
   );
 }

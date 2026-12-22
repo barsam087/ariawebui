@@ -1,9 +1,13 @@
-import type { Overview } from '../types';
+import type { Overview, Queue } from '../types';
 import { formatSpeed } from '../format';
 
 interface HeaderProps {
   overview: Overview;
   connected: boolean;
+  queues: Queue[];
+  selectedQueueId: string;
+  onSelectQueue: (id: string) => void;
+  onManageQueues: () => void;
   onPauseQueue: () => void;
   onResumeQueue: () => void;
   onOpenSettings: () => void;
@@ -30,6 +34,10 @@ function ArrowMark() {
 export function Header({
   overview,
   connected,
+  queues,
+  selectedQueueId,
+  onSelectQueue,
+  onManageQueues,
   onPauseQueue,
   onResumeQueue,
   onOpenSettings,
@@ -92,6 +100,77 @@ export function Header({
         </div>
       </div>
 
+      <div className="mt-4 flex flex-wrap items-center gap-x-2 gap-y-2 border-t border-paper/12 pt-3">
+        <span className="mr-1 text-[11px] leading-4 font-semibold tracking-wide text-paper/50 uppercase">
+          Queue view
+        </span>
+        <button
+          type="button"
+          aria-pressed={selectedQueueId === 'all'}
+          onClick={() => onSelectQueue('all')}
+          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-paper ${
+            selectedQueueId === 'all'
+              ? 'border-paper bg-paper text-ink'
+              : 'border-paper/20 bg-transparent text-paper/75 hover:border-paper/55 hover:text-paper'
+          }`}
+        >
+          All
+          <span
+            className={`inline-block rounded-full px-1.5 font-mono text-[10px] leading-4 tabular-nums ${
+              selectedQueueId === 'all' ? 'bg-cobalt text-white' : 'bg-paper/15 text-paper/80'
+            }`}
+          >
+            {overview.active + overview.waiting}
+          </span>
+        </button>
+        {queues.map((q) => {
+          const selected = selectedQueueId === q.id;
+          const badge = q.stats.active + q.stats.waiting;
+          return (
+            <button
+              key={q.id}
+              type="button"
+              aria-pressed={selected}
+              onClick={() => onSelectQueue(q.id)}
+              title={
+                q.paused
+                  ? 'Paused queue'
+                  : q.openNow
+                    ? 'Open now'
+                    : 'Outside its schedule window'
+              }
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-paper ${
+                selected
+                  ? 'border-paper bg-paper text-ink'
+                  : 'border-paper/20 bg-transparent text-paper/75 hover:border-paper/55 hover:text-paper'
+              }`}
+            >
+              {!q.openNow && (
+                <span
+                  aria-hidden="true"
+                  className={`inline-block h-1.5 w-1.5 rounded-full ${q.paused ? 'bg-signal' : 'bg-[#ffc6a8]'}`}
+                />
+              )}
+              <span className="max-w-[10rem] truncate">{q.name}</span>
+              <span
+                className={`inline-block rounded-full px-1.5 font-mono text-[10px] leading-4 tabular-nums ${
+                  selected ? 'bg-cobalt text-white' : 'bg-paper/15 text-paper/80'
+                }`}
+              >
+                {badge}
+              </span>
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          onClick={onManageQueues}
+          className="inline-flex cursor-pointer items-center gap-1 rounded-[3px] border border-dashed border-paper/30 px-2.5 py-1 text-xs font-semibold text-paper/75 transition-colors hover:border-paper/65 hover:text-paper focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-paper"
+        >
+          Manage queues
+        </button>
+      </div>
+
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-paper/12 pt-3">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[13px] text-paper/70">
           <span>
@@ -105,6 +184,23 @@ export function Header({
           <span>
             <span className="font-mono font-semibold text-paper tabular-nums">{overview.stopped}</span>{' '}
             finished
+          </span>
+          <span
+            className="text-xs text-paper/65"
+            title="Effective global bandwidth limits (time rules or Settings fallback)"
+          >
+            limit ↓{' '}
+            <span className="font-mono text-paper/90 tabular-nums">
+              {overview.effectiveDownloadLimit > 0
+                ? formatSpeed(overview.effectiveDownloadLimit)
+                : '∞'}
+            </span>{' '}
+            ↑{' '}
+            <span className="font-mono text-paper/90 tabular-nums">
+              {overview.effectiveUploadLimit > 0
+                ? formatSpeed(overview.effectiveUploadLimit)
+                : '∞'}
+            </span>
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">

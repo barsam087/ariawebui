@@ -3,7 +3,8 @@ use crate::config::Config;
 use crate::db;
 use crate::errors::AppError;
 use crate::events::Event;
-use crate::models::{Job, LiveProgress, Overview, Status};
+use crate::models::{EffectiveLimits, Job, LiveProgress, Overview, Queue, Status};
+use crate::services::jobs::now_epoch;
 use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,6 +25,7 @@ pub struct AppState {
     pub dispatch_notify: Notify,
     pub schedule_notify: Notify,
     pub poll_notify: Notify,
+    pub bandwidth_notify: Notify,
     pub live: Mutex<HashMap<String, LiveProgress>>,
     pub shutting_down: AtomicBool,
     pub shutdown: CancellationToken,
@@ -31,6 +33,8 @@ pub struct AppState {
     pub config: Config,
     pub dispatch_lock: tokio::sync::Mutex<()>,
     pub last_overview: Mutex<Option<Overview>>,
+    pub last_queues: Mutex<Option<Vec<Queue>>>,
+    pub last_limits: Mutex<Option<EffectiveLimits>>,
     pub aria2_connected: AtomicBool,
 }
 
@@ -45,6 +49,7 @@ impl AppState {
             dispatch_notify: Notify::new(),
             schedule_notify: Notify::new(),
             poll_notify: Notify::new(),
+            bandwidth_notify: Notify::new(),
             live: Mutex::new(HashMap::new()),
             shutting_down: AtomicBool::new(false),
             shutdown: CancellationToken::new(),
@@ -55,6 +60,8 @@ impl AppState {
             config,
             dispatch_lock: tokio::sync::Mutex::new(()),
             last_overview: Mutex::new(None),
+            last_queues: Mutex::new(None),
+            last_limits: Mutex::new(None),
             aria2_connected: AtomicBool::new(false),
         })
     }
@@ -73,6 +80,10 @@ impl AppState {
 
     pub fn notify_schedule(&self) {
         self.schedule_notify.notify_one();
+    }
+
+    pub fn notify_bandwidth(&self) {
+        self.bandwidth_notify.notify_one();
     }
 
     pub fn set_aria2_connected(&self, connected: bool) {
@@ -126,16 +137,31 @@ impl AppState {
     }
 
     pub fn overview(&self) -> Result<Overview, AppError> {
-        let db = crate::errors::lock_db(&self.db)?;
-        let settings = db::get_settings(&db)?;
-        let active = db::count_by_status(&db, Status::Downloading)?;
-        let queued = db::count_by_status(&db, Status::Queued)?;
-        let scheduled = db::count_by_status(&db, Status::Scheduled)?;
-        let completed = db::count_by_status(&db, Status::Completed)?;
-        let failed = db::count_by_status(&db, Status::Failed)?;
-        let canceled = db::count_by_status(&db, Status::Canceled)?;
-        let jobs = db::list_jobs(&db, Some("downloading"))?;
-        drop(db);
+        let now = now_epoch();
+        let (overview_speed_jobs, effective) = {
+            let db = crate::errors::lock_db(&self.db)?;
+            let settings = db::get_settings(&db)?;
+            let rules = db::list_speed_rules(&db)?;
+            let effective = crate::services::bandwidth::effective_limits(now, &rules, &settings);
+            let active = db::count_by_status(&db, Status::Downloading)?;
+            let queued = db::count_by_status(&db, Status::Queued)?;
+            let scheduled = db::count_by_status(&db, Status::Scheduled)?;
+            let completed = db::count_by_status(&db, Status::Completed)?;
+            let failed = db::count_by_status(&db, Status::Failed)?;
+            let canceled = db::count_by_status(&db, Status::Canceled)?;
+            let jobs = db::list_jobs(&db, Some("downloading"))?;
+            (
+                (
+                    active,
+                    queued + scheduled,
+                    completed + failed + canceled,
+                    settings.queue_paused,
+                    jobs,
+                ),
+                effective,
+            )
+        };
+        let (active, waiting, stopped, queue_paused, jobs) = overview_speed_jobs;
         let mut download_speed = 0u64;
         let mut upload_speed = 0u64;
         if let Ok(live) = self.live.lock() {
@@ -152,30 +178,53 @@ impl AppState {
             download_speed,
             upload_speed,
             active,
-            waiting: queued + scheduled,
-            stopped: completed + failed + canceled,
-            queue_paused: settings.queue_paused,
+            waiting,
+            stopped,
+            queue_paused,
             aria2_connected: self.aria2_connected.load(Ordering::SeqCst),
+            effective_download_limit: effective.download_limit,
+            effective_upload_limit: effective.upload_limit,
         })
     }
 
     pub fn emit_overview(&self) {
-        let Ok(overview) = self.overview() else {
+        if let Ok(overview) = self.overview() {
+            let changed = match self.last_overview.lock() {
+                Ok(mut last) => {
+                    if last.as_ref() == Some(&overview) {
+                        false
+                    } else {
+                        *last = Some(overview.clone());
+                        true
+                    }
+                }
+                Err(_) => true,
+            };
+            if changed {
+                self.emit(Event::Stats { overview });
+            }
+        }
+        self.emit_queues();
+    }
+
+    /// Emit the full queue list only when its computed representation changed.
+    pub fn emit_queues(&self) {
+        let Ok(queues) = crate::services::queues::list_queues(self) else {
             return;
         };
-        let changed = match self.last_overview.lock() {
+        let changed = match self.last_queues.lock() {
             Ok(mut last) => {
-                if last.as_ref() == Some(&overview) {
+                if last.as_deref() == Some(queues.as_slice()) {
                     false
                 } else {
-                    *last = Some(overview.clone());
+                    *last = Some(queues.clone());
                     true
                 }
             }
             Err(_) => true,
         };
         if changed {
-            self.emit(Event::Stats { overview });
+            self.emit(Event::Queues { queues });
         }
     }
 }

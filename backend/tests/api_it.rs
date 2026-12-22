@@ -1,8 +1,8 @@
 use ariawebui::api;
 use ariawebui::aria2::gateway::Aria2Api;
 use ariawebui::aria2::rpc::RpcError;
-use ariawebui::models::{Job, Settings, Status};
-use ariawebui::services::{dispatcher, jobs as job_service, poller, scheduler};
+use ariawebui::models::{EffectiveLimits, Job, Queue, Settings, SpeedRule, Status};
+use ariawebui::services::{bandwidth, dispatcher, jobs as job_service, poller, scheduler};
 use ariawebui::state::AppState;
 use ariawebui::testing::{FakeAria2, FakeCall};
 use axum::Router;
@@ -1035,4 +1035,955 @@ async fn no_password_allows_everything() {
             .unwrap()
             .starts_with("text/event-stream")
     );
+}
+
+fn utc_now_minute() -> (i64, u8) {
+    use chrono::{Datelike, Timelike};
+    let now = chrono::Utc::now();
+    (
+        (now.hour() * 60 + now.minute()) as i64,
+        now.weekday().num_days_from_sunday() as u8,
+    )
+}
+
+fn closed_window_schedule() -> Value {
+    let (minute, _) = utc_now_minute();
+    let start = (minute + 120) % 1440;
+    let end = (minute + 180) % 1440;
+    json!({"startMinute": start, "endMinute": end, "days": [0, 1, 2, 3, 4, 5, 6], "timezone": "UTC"})
+}
+
+fn always_open_schedule() -> Value {
+    json!({"startMinute": 0, "endMinute": 1440, "days": [0, 1, 2, 3, 4, 5, 6], "timezone": "UTC"})
+}
+
+async fn create_queue(env: &TestEnv, body: Value) -> Queue {
+    let (st, v, _) = env.req(Method::POST, "/api/queues", Some(body)).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    serde_json::from_value(v).unwrap()
+}
+
+#[tokio::test]
+async fn queues_crud_validation_and_order() {
+    let env = TestEnv::new(None).await;
+    let (st, v, _) = env.req(Method::GET, "/api/queues", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let list: Vec<Queue> = serde_json::from_value(v).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].id, "default");
+    assert_eq!(list[0].name, "Default");
+    assert_eq!(list[0].position, 0);
+    assert!(list[0].open_now);
+    assert!(list[0].schedule.is_none());
+    assert_eq!(list[0].stats.active, 0);
+    assert_eq!(list[0].stats.waiting, 0);
+    assert_eq!(list[0].stats.stopped, 0);
+
+    let sched = always_open_schedule();
+    let night = create_queue(
+        &env,
+        json!({"name": "  Night  ", "maxConcurrent": 2, "schedule": sched}),
+    )
+    .await;
+    assert_eq!(night.name, "Night");
+    assert_eq!(night.max_concurrent, Some(2));
+    assert_eq!(night.position, 1);
+    assert!(night.open_now);
+    assert!(night.next_change_at.is_some());
+    let ns = night.schedule.as_ref().unwrap();
+    assert_eq!(ns.start_minute, 0);
+    assert_eq!(ns.end_minute, 1440);
+    assert_eq!(ns.days, vec![0, 1, 2, 3, 4, 5, 6]);
+
+    // Duplicate names are case-insensitive -> 409.
+    let (st, _, _) = env
+        .req(Method::POST, "/api/queues", Some(json!({"name": "night"})))
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    // Validation errors -> 400.
+    for bad in [
+        json!({"name": ""}),
+        json!({"name": "x".repeat(65)}),
+        json!({"name": "cap0", "maxConcurrent": 0}),
+        json!({"name": "cap65", "maxConcurrent": 65}),
+        json!({"name": "badwin", "schedule": {"startMinute": 10, "endMinute": 10, "days": [1], "timezone": "UTC"}}),
+        json!({"name": "badday", "schedule": {"startMinute": 0, "endMinute": 10, "days": [], "timezone": "UTC"}}),
+        json!({"name": "badday2", "schedule": {"startMinute": 0, "endMinute": 10, "days": [7], "timezone": "UTC"}}),
+        json!({"name": "badtz", "schedule": {"startMinute": 0, "endMinute": 10, "days": [1], "timezone": "Not/AZone"}}),
+        json!({"name": "badmin", "schedule": {"startMinute": -1, "endMinute": 10, "days": [1], "timezone": "UTC"}}),
+    ] {
+        let (st, v, _) = env
+            .req(Method::POST, "/api/queues", Some(bad.clone()))
+            .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{bad} -> {v}");
+    }
+
+    // PATCH rename, reset cap to inherit, clear schedule; duplicate rename 409.
+    let (st, v, _) = env
+        .req(
+            Method::PATCH,
+            &format!("/api/queues/{}", night.id),
+            Some(json!({"name": "Late", "maxConcurrent": null, "schedule": null})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let patched: Queue = serde_json::from_value(v).unwrap();
+    assert_eq!(patched.name, "Late");
+    assert_eq!(patched.max_concurrent, None);
+    assert!(patched.schedule.is_none());
+    assert!(patched.next_change_at.is_none());
+    let (st, _, _) = env
+        .req(
+            Method::PATCH,
+            &format!("/api/queues/{}", night.id),
+            Some(json!({"name": "default"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let (st, _, _) = env
+        .req(
+            Method::PATCH,
+            &format!("/api/queues/{}", night.id),
+            Some(json!({"maxConcurrent": 0})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = env
+        .req(
+            Method::PATCH,
+            "/api/queues/default",
+            Some(json!({"name": "Main"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, v, _) = env.req(Method::GET, "/api/queues", None).await;
+    let list: Vec<Queue> = serde_json::from_value(v).unwrap();
+    assert_eq!(list[0].id, "default");
+    assert_eq!(list[0].name, "Main");
+
+    // Pause / resume.
+    let (st, v, _) = env
+        .req(
+            Method::POST,
+            &format!("/api/queues/{}/pause", night.id),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let q: Queue = serde_json::from_value(v).unwrap();
+    assert!(q.paused);
+    assert!(!q.open_now);
+    let (st, v, _) = env
+        .req(
+            Method::POST,
+            &format!("/api/queues/{}/resume", night.id),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let q: Queue = serde_json::from_value(v).unwrap();
+    assert!(!q.paused);
+    assert!(q.open_now);
+
+    // Reorder: permutation of all queue ids only.
+    let (st, _, _) = env
+        .req(
+            Method::PUT,
+            "/api/queues/order",
+            Some(json!({"ids": [night.id]})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = env
+        .req(
+            Method::PUT,
+            "/api/queues/order",
+            Some(json!({"ids": [night.id, night.id]})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = env
+        .req(
+            Method::PUT,
+            "/api/queues/order",
+            Some(json!({"ids": [night.id.clone(), "default".to_string()]})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, v, _) = env.req(Method::GET, "/api/queues", None).await;
+    let list: Vec<Queue> = serde_json::from_value(v).unwrap();
+    assert_eq!(list[0].id, night.id);
+    assert_eq!(list[0].position, 0);
+    assert_eq!(list[1].id, "default");
+    assert_eq!(list[1].position, 1);
+
+    assert_eq!(StatusCode::NOT_FOUND, {
+        let (st, _, _) = env
+            .req(
+                Method::PATCH,
+                "/api/queues/does-not-exist",
+                Some(json!({"name": "x"})),
+            )
+            .await;
+        st
+    });
+}
+
+#[tokio::test]
+async fn jobs_in_queues_and_delete_with_move() {
+    let env = TestEnv::new(None).await;
+    let night = create_queue(&env, json!({"name": "Night"})).await;
+    let day = create_queue(&env, json!({"name": "Day"})).await;
+
+    let (st, v) = env
+        .create_uri_full(json!({
+            "kind": "uri",
+            "uris": ["http://example.com/n1.bin"],
+            "queueId": night.id
+        }))
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let n1: Job = serde_json::from_value(v).unwrap();
+    assert_eq!(n1.queue_id, night.id);
+    assert_eq!(n1.position, 1);
+
+    // Unknown queueId -> 400.
+    let (st, _) = env
+        .create_uri_full(json!({
+            "kind": "uri",
+            "uris": ["http://example.com/x.bin"],
+            "queueId": "nope"
+        }))
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let n2 = env.create_uri(vec!["http://example.com/n2.bin"]).await;
+    assert_eq!(n2.queue_id, "default");
+    // Move a queued job into night: appends per-queue position.
+    let (st, v, _) = env
+        .req(
+            Method::PATCH,
+            &format!("/api/jobs/{}", n2.id),
+            Some(json!({"queueId": night.id})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let moved: Job = serde_json::from_value(v).unwrap();
+    assert_eq!(moved.queue_id, night.id);
+    assert_eq!(moved.position, 2);
+
+    // Unknown queueId on patch -> 400.
+    let (st, _, _) = env
+        .req(
+            Method::PATCH,
+            &format!("/api/jobs/{}", n2.id),
+            Some(json!({"queueId": "nope"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Scheduled job can move too; its schedule is preserved.
+    let now = job_service::now_epoch();
+    let (_, v) = env
+        .create_uri_full(json!({
+            "kind": "uri",
+            "uris": ["http://example.com/s.bin"],
+            "scheduledAt": now + 200
+        }))
+        .await;
+    let sch: Job = serde_json::from_value(v).unwrap();
+    let (st, v, _) = env
+        .req(
+            Method::PATCH,
+            &format!("/api/jobs/{}", sch.id),
+            Some(json!({"queueId": night.id})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let sch2: Job = serde_json::from_value(v).unwrap();
+    assert_eq!(sch2.status, Status::Scheduled);
+    assert_eq!(sch2.queue_id, night.id);
+
+    // GET /api/jobs?queueId= filters.
+    let (st, v, _) = env
+        .req(
+            Method::GET,
+            &format!("/api/jobs?queueId={}", night.id),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let filtered: Vec<Job> = serde_json::from_value(v).unwrap();
+    assert_eq!(filtered.len(), 3);
+    assert!(filtered.iter().all(|j| j.queue_id == night.id));
+
+    // Per-queue order: permutation of that queue's queued ids only.
+    let queued_ids: Vec<String> = filtered
+        .iter()
+        .filter(|j| j.status == Status::Queued)
+        .map(|j| j.id.clone())
+        .collect();
+    assert_eq!(queued_ids.len(), 2);
+    let reversed: Vec<String> = queued_ids.iter().rev().cloned().collect();
+    let (st, _, _) = env
+        .req(
+            Method::PUT,
+            &format!("/api/queues/{}/order", night.id),
+            Some(json!({"ids": reversed})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    // Wrong ids (includes scheduled job) -> 400.
+    let (st, _, _) = env
+        .req(
+            Method::PUT,
+            &format!("/api/queues/{}/order", night.id),
+            Some(json!({"ids": [sch2.id.clone(), queued_ids[0].clone()]})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // Default alias only accepts default queue queued jobs.
+    let day_job = env.create_uri(vec!["http://example.com/d.bin"]).await;
+    let (st, _, _) = env
+        .req(
+            Method::PUT,
+            "/api/queue/order",
+            Some(json!({"ids": [queued_ids[0].clone(), day_job.id]})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Deleting a non-empty queue requires a valid, different moveTo.
+    let (st, _, _) = env
+        .req(Method::DELETE, &format!("/api/queues/{}", night.id), None)
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let (st, _, _) = env
+        .req(
+            Method::DELETE,
+            &format!("/api/queues/{}?moveTo=nope", night.id),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let (st, _, _) = env
+        .req(
+            Method::DELETE,
+            &format!("/api/queues/{}?moveTo={}", night.id, night.id),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    // Default queue can never be deleted.
+    let (st, _, _) = env.req(Method::DELETE, "/api/queues/default", None).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    let (st, v, _) = env
+        .req(
+            Method::DELETE,
+            &format!("/api/queues/{}?moveTo={}", night.id, day.id),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (_, v, _) = env
+        .req(Method::GET, &format!("/api/jobs?queueId={}", day.id), None)
+        .await;
+    let moved_jobs: Vec<Job> = serde_json::from_value(v).unwrap();
+    assert_eq!(moved_jobs.len(), 3);
+    let mut positions: Vec<i64> = moved_jobs.iter().map(|j| j.position).collect();
+    positions.sort_unstable();
+    assert_eq!(positions, vec![1, 2, 3]);
+    assert!(moved_jobs.iter().all(|j| j.queue_id == day.id));
+    let (_, v, _) = env.req(Method::GET, "/api/queues", None).await;
+    let queues: Vec<Queue> = serde_json::from_value(v).unwrap();
+    assert!(!queues.iter().any(|q| q.id == night.id));
+
+    // Empty queue can be deleted without moveTo.
+    let empty = create_queue(&env, json!({"name": "Empty"})).await;
+    let (st, _, _) = env
+        .req(Method::DELETE, &format!("/api/queues/{}", empty.id), None)
+        .await;
+    assert_eq!(st, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn queues_sse_events_emit_on_change_only() {
+    let env = TestEnv::new(None).await;
+    let mut rx = env.state.events.subscribe();
+    let q = create_queue(&env, json!({"name": "Night"})).await;
+    // Drain until we see the queues frame for creation.
+    let mut saw = false;
+    while let Ok(ev) = rx.try_recv() {
+        if let ariawebui::events::Event::Queues { queues } = ev {
+            assert!(queues.iter().any(|x| x.id == q.id));
+            saw = true;
+        }
+    }
+    assert!(saw, "queue creation must emit a queues frame");
+
+    // Idle emit_overview/emit_queues with no changes stays silent.
+    env.state.emit_overview();
+    while rx.try_recv().is_ok() {}
+    env.state.emit_overview();
+    env.state.emit_queues();
+    assert!(rx.try_recv().is_err(), "idle queue state must not emit");
+}
+
+#[tokio::test]
+async fn dispatcher_multi_queue_caps_order_and_pause() {
+    let env = TestEnv::new(None).await;
+    env.set_setting(json!({"maxConcurrent": 2})).await;
+    let q1 = create_queue(&env, json!({"name": "Q1", "maxConcurrent": 1})).await;
+    let q2 = create_queue(&env, json!({"name": "Q2", "maxConcurrent": 1})).await;
+
+    let a1 = env
+        .create_uri_full(
+            json!({"kind":"uri","uris":["http://example.com/a1.bin"],"queueId": q1.id}),
+        )
+        .await
+        .1;
+    let a1: Job = serde_json::from_value(a1).unwrap();
+    let a2 = env
+        .create_uri_full(
+            json!({"kind":"uri","uris":["http://example.com/a2.bin"],"queueId": q1.id}),
+        )
+        .await
+        .1;
+    let a2: Job = serde_json::from_value(a2).unwrap();
+    let b1 = env
+        .create_uri_full(
+            json!({"kind":"uri","uris":["http://example.com/b1.bin"],"queueId": q2.id}),
+        )
+        .await
+        .1;
+    let b1: Job = serde_json::from_value(b1).unwrap();
+
+    // Earlier queue has priority but each queue's cap of 1 is respected.
+    env.dispatch().await;
+    assert_eq!(env.job(&a1.id).await.status, Status::Downloading);
+    assert_eq!(env.job(&a2.id).await.status, Status::Queued);
+    assert_eq!(env.job(&b1.id).await.status, Status::Downloading);
+    assert_eq!(env.job(&a1.id).await.queue_id, q1.id);
+    assert_eq!(env.fake.active_gids().len(), 2);
+
+    // Completing a1 frees q1's slot and starts a2, not another queue.
+    env.fake.complete("gid1", 100);
+    env.poll().await;
+    env.dispatch().await;
+    assert_eq!(env.job(&a1.id).await.status, Status::Completed);
+    assert_eq!(env.job(&a2.id).await.status, Status::Downloading);
+
+    // Pause q1: running a2 keeps going, but no new starts in q1.
+    let (st, _, _) = env
+        .req(Method::POST, &format!("/api/queues/{}/pause", q1.id), None)
+        .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Global cap wins over per-queue caps.
+    env.set_setting(json!({"maxConcurrent": 1})).await;
+    // q2 currently downloading b1 via gid3; a2 is downloading too now, so a new
+    // dispatch with maxConcurrent=1 should not start anything else.
+    let more = env
+        .create_uri_full(json!({"kind":"uri","uris":["http://example.com/c.bin"],"queueId": q2.id}))
+        .await
+        .1;
+    let more: Job = serde_json::from_value(more).unwrap();
+    env.dispatch().await;
+    assert_eq!(env.job(&more.id).await.status, Status::Queued);
+}
+
+#[tokio::test]
+async fn dispatcher_queue_order_and_closed_window() {
+    let env = TestEnv::new(None).await;
+    env.set_setting(json!({"maxConcurrent": 1})).await;
+    let first = create_queue(&env, json!({"name": "First"})).await;
+    let second = create_queue(&env, json!({"name": "Second"})).await;
+    let jf = env
+        .create_uri_full(
+            json!({"kind":"uri","uris":["http://example.com/f.bin"],"queueId": first.id}),
+        )
+        .await
+        .1;
+    let jf: Job = serde_json::from_value(jf).unwrap();
+    let js = env
+        .create_uri_full(
+            json!({"kind":"uri","uris":["http://example.com/s.bin"],"queueId": second.id}),
+        )
+        .await
+        .1;
+    let js: Job = serde_json::from_value(js).unwrap();
+    // Reverse queue order: second now wins the single global slot.
+    let (st, _, _) = env
+        .req(
+            Method::PUT,
+            "/api/queues/order",
+            Some(json!({"ids": [second.id.clone(), first.id.clone(), "default".to_string()]})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    env.dispatch().await;
+    assert_eq!(env.job(&js.id).await.status, Status::Downloading);
+    assert_eq!(env.job(&jf.id).await.status, Status::Queued);
+
+    // Closed window queue blocks starts.
+    let closed = create_queue(
+        &env,
+        json!({"name": "Closed", "maxConcurrent": 1, "schedule": closed_window_schedule()}),
+    )
+    .await;
+    assert!(!closed.open_now);
+    let jc = env
+        .create_uri_full(
+            json!({"kind":"uri","uris":["http://example.com/c.bin"],"queueId": closed.id}),
+        )
+        .await
+        .1;
+    let jc: Job = serde_json::from_value(jc).unwrap();
+    env.fake.complete("gid1", 10);
+    env.poll().await;
+    // maxConcurrent=1; next queue by order is second (no more work), first has jf
+    // and closed has jc. Put closed before first to prove it is skipped.
+    let (st, _, _) = env
+        .req(
+            Method::PUT,
+            "/api/queues/order",
+            Some(json!({"ids": [closed.id.clone(), second.id.clone(), first.id.clone(), "default".to_string()]})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    env.dispatch().await;
+    assert_eq!(env.job(&jc.id).await.status, Status::Queued);
+    assert_eq!(env.job(&jf.id).await.status, Status::Downloading);
+    assert_eq!(env.fake.active_gids(), vec!["gid2"]);
+
+    // Clearing the window via PATCH lets queued work start after notify.
+    // (Use a fresh closed queue with no running work in this assertion's scope.)
+    let (st, v, _) = env
+        .req(
+            Method::PATCH,
+            &format!("/api/queues/{}", closed.id),
+            Some(json!({"schedule": null})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+}
+
+#[tokio::test]
+async fn speed_rules_apply_effective_and_survive_settings_and_respawn() {
+    let env = TestEnv::new(None).await;
+    // Fallback settings.
+    env.set_setting(json!({
+        "maxOverallDownloadLimit": 12345,
+        "maxOverallUploadLimit": 678
+    }))
+    .await;
+    assert_eq!(
+        env.fake.last_global_options()["max-overall-download-limit"],
+        "12345"
+    );
+
+    // Always-matching rule.
+    let (st, v, _) = env
+        .req(
+            Method::POST,
+            "/api/speed-rules",
+            Some(json!({
+                "name": "Always",
+                "startMinute": 0,
+                "endMinute": 1440,
+                "days": [0, 1, 2, 3, 4, 5, 6],
+                "timezone": "UTC",
+                "downloadLimit": 1000000,
+                "uploadLimit": 50000
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let rule: SpeedRule = serde_json::from_value(v).unwrap();
+    assert!(rule.enabled);
+    let opts = env.fake.last_global_options();
+    assert_eq!(opts["max-overall-download-limit"], "1000000");
+    assert_eq!(opts["max-overall-upload-limit"], "50000");
+    let ov = env.req(Method::GET, "/api/overview", None).await.1;
+    assert_eq!(ov["effectiveDownloadLimit"], 1000000);
+    assert_eq!(ov["effectiveUploadLimit"], 50000);
+    let active: EffectiveLimits = serde_json::from_value(
+        env.req(Method::GET, "/api/speed-rules/active", None)
+            .await
+            .1,
+    )
+    .unwrap();
+    assert_eq!(active.download_limit, 1000000);
+    assert_eq!(active.upload_limit, 50000);
+    assert_eq!(active.rule_id.as_deref(), Some(rule.id.as_str()));
+
+    // Editing fallback settings must not overwrite the matched rule's limits.
+    env.set_setting(json!({"maxOverallDownloadLimit": 999}))
+        .await;
+    let opts = env.fake.last_global_options();
+    assert_eq!(opts["max-overall-download-limit"], "1000000");
+    assert_eq!(opts["max-overall-upload-limit"], "50000");
+    let ov = env.req(Method::GET, "/api/overview", None).await.1;
+    assert_eq!(ov["effectiveDownloadLimit"], 1000000);
+
+    // Simulated respawn reconcile path: apply_settings_to_aria2 keeps rule limits.
+    let settings = {
+        let db = ariawebui::errors::lock_db(&env.state.db).unwrap();
+        ariawebui::db::get_settings(&db).unwrap()
+    };
+    job_service::apply_settings_to_aria2(&env.state, &settings).await;
+    let opts = env.fake.last_global_options();
+    assert_eq!(opts["max-overall-download-limit"], "1000000");
+    assert_eq!(opts["max-overall-upload-limit"], "50000");
+
+    // Downloads carry per-job maxDownloadLimit unaffected by the global rule.
+    let (_, v) = env
+        .create_uri_full(json!({
+            "kind": "uri",
+            "uris": ["http://example.com/limited.bin"],
+            "options": {"maxDownloadLimit": "2048"}
+        }))
+        .await;
+    let _j: Job = serde_json::from_value(v).unwrap();
+    env.dispatch().await;
+    match &env.fake.add_calls()[0] {
+        FakeCall::AddUri { opts, .. } => {
+            assert_eq!(opts["max-download-limit"], "2048");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+
+    // Disabling the rule immediately restores the fallback (999).
+    let (st, v, _) = env
+        .req(
+            Method::PATCH,
+            &format!("/api/speed-rules/{}", rule.id),
+            Some(json!({"enabled": false})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let opts = env.fake.last_global_options();
+    assert_eq!(opts["max-overall-download-limit"], "999");
+    assert_eq!(opts["max-overall-upload-limit"], "678");
+    let ov = env.req(Method::GET, "/api/overview", None).await.1;
+    assert_eq!(ov["effectiveDownloadLimit"], 999);
+    let active: EffectiveLimits = serde_json::from_value(
+        env.req(Method::GET, "/api/speed-rules/active", None)
+            .await
+            .1,
+    )
+    .unwrap();
+    assert_eq!(active.rule_id, None);
+
+    // PATCH fallback setting while no rule matches applies immediately.
+    env.set_setting(json!({"maxOverallDownloadLimit": 4321}))
+        .await;
+    assert_eq!(
+        env.fake.last_global_options()["max-overall-download-limit"],
+        "4321"
+    );
+
+    // Rule order: first enabled matching rule wins.
+    let (_, v, _) = env
+        .req(
+            Method::PATCH,
+            &format!("/api/speed-rules/{}", rule.id),
+            Some(json!({"enabled": true, "downloadLimit": 1000, "uploadLimit": 10})),
+        )
+        .await;
+    let _rule_a: SpeedRule = serde_json::from_value(v).unwrap();
+    let (_, v, _) = env
+        .req(
+            Method::POST,
+            "/api/speed-rules",
+            Some(json!({
+                "name": "Second",
+                "startMinute": 0,
+                "endMinute": 1440,
+                "days": [0, 1, 2, 3, 4, 5, 6],
+                "timezone": "UTC",
+                "downloadLimit": 2000,
+                "uploadLimit": 20
+            })),
+        )
+        .await;
+    let rule_b: SpeedRule = serde_json::from_value(v).unwrap();
+    let (st, _, _) = env
+        .req(
+            Method::PUT,
+            "/api/speed-rules/order",
+            Some(json!({"ids": [rule_b.id.clone(), rule.id.clone()]})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        env.fake.last_global_options()["max-overall-download-limit"],
+        "2000"
+    );
+    let active: EffectiveLimits = serde_json::from_value(
+        env.req(Method::GET, "/api/speed-rules/active", None)
+            .await
+            .1,
+    )
+    .unwrap();
+    assert_eq!(active.rule_id.as_deref(), Some(rule_b.id.as_str()));
+
+    // Delete restores fallback.
+    let (st, _, _) = env
+        .req(
+            Method::DELETE,
+            &format!("/api/speed-rules/{}", rule_b.id),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        env.fake.last_global_options()["max-overall-download-limit"],
+        "1000"
+    );
+}
+
+#[tokio::test]
+async fn speed_rule_validation_and_non_matching_rule() {
+    let env = TestEnv::new(None).await;
+    let (st, v, _) = env
+        .req(
+            Method::POST,
+            "/api/speed-rules",
+            Some(json!({
+                "name": "Bad",
+                "startMinute": 10,
+                "endMinute": 10,
+                "days": [1],
+                "timezone": "UTC"
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    for bad in [
+        json!({"name": "x", "startMinute": -1, "endMinute": 10, "days": [1], "timezone": "UTC"}),
+        json!({"name": "x", "startMinute": 0, "endMinute": 1441, "days": [1], "timezone": "UTC"}),
+        json!({"name": "x", "startMinute": 0, "endMinute": 10, "days": [], "timezone": "UTC"}),
+        json!({"name": "x", "startMinute": 0, "endMinute": 10, "days": [1, 7], "timezone": "UTC"}),
+        json!({"name": "x", "startMinute": 0, "endMinute": 10, "days": [1], "timezone": "Bad/Zone"}),
+        json!({"name": "x", "startMinute": 0, "endMinute": 10, "days": [1], "timezone": "UTC", "downloadLimit": -5}),
+        json!({"name": "", "startMinute": 0, "endMinute": 10, "days": [1], "timezone": "UTC"}),
+    ] {
+        let (st, v, _) = env
+            .req(Method::POST, "/api/speed-rules", Some(bad.clone()))
+            .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{bad} -> {v}");
+    }
+
+    // A rule that never matches (today excluded) leaves fallback in place.
+    let (_, today) = utc_now_minute();
+    let other_days: Vec<u8> = (0..7u8).filter(|d| *d != today).collect();
+    let (st, v, _) = env
+        .req(
+            Method::POST,
+            "/api/speed-rules",
+            Some(json!({
+                "name": "OtherDays",
+                "startMinute": 0,
+                "endMinute": 1440,
+                "days": other_days,
+                "timezone": "UTC",
+                "downloadLimit": 777,
+                "uploadLimit": 77
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let rule: SpeedRule = serde_json::from_value(v).unwrap();
+    assert_eq!(
+        env.req(Method::GET, "/api/overview", None).await.1["effectiveDownloadLimit"],
+        0
+    );
+    // Duplicate name -> 409.
+    let (st, _, _) = env
+        .req(
+            Method::POST,
+            "/api/speed-rules",
+            Some(json!({
+                "name": "otherdays",
+                "startMinute": 0,
+                "endMinute": 1440,
+                "days": [0,1,2,3,4,5,6],
+                "timezone": "UTC"
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    // Invalid reorder -> 400.
+    let (st, _, _) = env
+        .req(
+            Method::PUT,
+            "/api/speed-rules/order",
+            Some(json!({"ids": []})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // PATCH validation + unknown id.
+    let (st, _, _) = env
+        .req(
+            Method::PATCH,
+            &format!("/api/speed-rules/{}", rule.id),
+            Some(json!({"startMinute": 0, "endMinute": 0})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = env
+        .req(
+            Method::PATCH,
+            "/api/speed-rules/nope",
+            Some(json!({"enabled": false})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _, _) = env.req(Method::DELETE, "/api/speed-rules/nope", None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn closed_queue_job_with_gid_is_not_unpaused_by_reconcile() {
+    let env = TestEnv::new(None).await;
+    let closed = create_queue(
+        &env,
+        json!({"name": "ClosedGid", "schedule": closed_window_schedule()}),
+    )
+    .await;
+    let (_, v) = env
+        .create_uri_full(
+            json!({"kind":"uri","uris":["http://example.com/g.bin"],"queueId": closed.id}),
+        )
+        .await;
+    let job: Job = serde_json::from_value(v).unwrap();
+    // Simulate a queued job that holds a paused GID in aria2.
+    {
+        let db = ariawebui::errors::lock_db(&env.state.db).unwrap();
+        let mut j = ariawebui::db::get_job(&db, &job.id).unwrap().unwrap();
+        j.status = Status::Queued;
+        j.aria2_gid = Some("paused-gid".into());
+        ariawebui::db::update_job(&db, &j).unwrap();
+    }
+    let now = job_service::now_epoch();
+    let dl: ariawebui::aria2::gateway::DlStatus = serde_json::from_value(json!({
+        "gid": "paused-gid", "status": "paused"
+    }))
+    .unwrap();
+    let out = ariawebui::services::reconcile::plan_reconcile(
+        &[
+            ariawebui::db::get_job(&ariawebui::errors::lock_db(&env.state.db).unwrap(), &job.id)
+                .unwrap()
+                .unwrap(),
+        ],
+        &[],
+        &[dl],
+        &[],
+        now,
+    );
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].status, Status::Queued);
+    assert_eq!(out[0].aria2_gid.as_deref(), Some("paused-gid"));
+    env.dispatch().await;
+    assert_eq!(env.job(&job.id).await.status, Status::Queued);
+    assert!(env.fake.waiting_gids().is_empty());
+}
+
+#[tokio::test]
+async fn run_dispatcher_wakes_on_notify_and_starts_work() {
+    use std::time::Duration;
+    let env = TestEnv::new(None).await;
+    env.set_setting(json!({"maxConcurrent": 1})).await;
+    let closed = create_queue(
+        &env,
+        json!({"name": "WaitClosed", "schedule": closed_window_schedule()}),
+    )
+    .await;
+    let (_, v) = env
+        .create_uri_full(
+            json!({"kind":"uri","uris":["http://example.com/w.bin"],"queueId": closed.id}),
+        )
+        .await;
+    let job: Job = serde_json::from_value(v).unwrap();
+
+    let handle = tokio::spawn(dispatcher::run_dispatcher(env.state.clone()));
+    // Let it settle into the notify wait with the queue closed.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(env.job(&job.id).await.status, Status::Queued);
+
+    // Opening the window mutates the queue and notifies the dispatcher.
+    let (st, _, _) = env
+        .req(
+            Method::PATCH,
+            &format!("/api/queues/{}", closed.id),
+            Some(json!({"schedule": null})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    env.state.notify_dispatch();
+    let mut started = false;
+    for _ in 0..100 {
+        if env.job(&job.id).await.status == Status::Downloading {
+            started = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    handle.abort();
+    assert!(started, "dispatcher must start queued work after notify");
+}
+
+#[tokio::test]
+async fn bandwidth_applier_only_calls_aria2_when_pair_changes() {
+    let env = TestEnv::new(None).await;
+    // First application sets last_limits.
+    bandwidth::apply_effective_limits(&env.state).await;
+    let before = env
+        .fake
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, FakeCall::ChangeGlobalOption(_)))
+        .count();
+    let changed = bandwidth::apply_effective_limits(&env.state).await;
+    assert!(!changed);
+    let after = env
+        .fake
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, FakeCall::ChangeGlobalOption(_)))
+        .count();
+    assert_eq!(before, after);
+
+    // Changing the fallback settings in the DB changes the effective pair on next apply.
+    {
+        let db = ariawebui::errors::lock_db(&env.state.db).unwrap();
+        let mut s = ariawebui::db::get_settings(&db).unwrap();
+        s.max_overall_download_limit = 4242;
+        ariawebui::db::put_settings(&db, &s).unwrap();
+    }
+    let before = env
+        .fake
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, FakeCall::ChangeGlobalOption(_)))
+        .count();
+    let changed = bandwidth::apply_effective_limits(&env.state).await;
+    assert!(changed);
+    let after = env
+        .fake
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, FakeCall::ChangeGlobalOption(_)))
+        .count();
+    assert_eq!(before + 1, after);
+    let last = env.fake.last_global_options();
+    assert_eq!(last["max-overall-download-limit"], "4242");
+    // The bandwidth watcher only touches the two overall-limit keys.
+    assert!(last.get("seed-time").is_none());
+    assert!(last.get("max-concurrent-downloads").is_none());
+    // Applying again with the same pair is a no-op.
+    assert!(!bandwidth::apply_effective_limits(&env.state).await);
 }

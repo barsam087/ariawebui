@@ -148,21 +148,80 @@ enable-dht=true
 
 - **Add download** (top box): paste one or more HTTP/HTTPS/FTP URLs or a
   `magnet:` link per line, or upload a `.torrent` / `.metalink` file. Optional:
-  subdirectory under `/downloads`, per-job speed limit (KB/s), option JSON,
+  queue, subdirectory under `/downloads`, per-job speed limit (KB/s), option JSON,
   schedule time, and repeat rule. The chosen subdirectory is validated and always
   stays inside `/downloads`.
+- **Header**: live speeds, active/waiting/stopped counts, effective global
+  bandwidth limits, a **Queue view** switcher (All plus one tab per queue with
+  active/waiting badges), **Manage queues**, global queue pause toggle,
+  connection indicator, and sign out when a password is set. Picking one queue
+  filters every job list to that queue and pre-selects it in the add form.
 - **Active tab**: downloading and paused jobs with live progress, speed, ETA,
-  connections, and Pause / Resume / Cancel / Retry actions.
-- **Queue tab**: waiting jobs (reorder with ↑/↓) and scheduled jobs (countdown
-  and inline "edit time"). Reordering is persisted immediately.
-- **History tab**: completed, failed, and canceled jobs. Failures show aria2's
-  `errorCode` / `errorMessage`; Retry re-submits from the saved source.
-- **Settings tab**: concurrency, global speed limits, seeding time, queue pause.
-- **Header**: live speeds, active/waiting/stopped counts, queue pause toggle,
-  connection indicator, sign out when a password is set.
+  connections, queue badge, and Pause / Resume / Cancel actions.
+- **Queue tab**: queued jobs (reorder with ↑/↓ inside the selected queue, start
+  now, move to another queue, cancel) and scheduled jobs (countdown and inline
+  edit for time, repeat, and queue). Reordering is persisted immediately; in the
+  "All" view pick a single queue in the header to reorder.
+- **History tab**: completed, failed, and canceled jobs with queue badges.
+  Failures show aria2's `errorCode` / `errorMessage`; Retry re-submits from the
+  saved source.
+- **Bandwidth tab**: ordered list of time-of-day speed rules (create, edit,
+  enable/disable, reorder, delete) with the active rule and current effective
+  download/upload limits from the live overview, plus a hint that Settings
+  limits are the fallback when no rule matches.
+- **Settings tab**: concurrency, fallback overall speed limits, seeding time,
+  and global queue pause. Overall speed limits are labelled as the fallback for
+  bandwidth rules; pausing one queue in **Manage queues** is separate from the
+  global queue pause in the header.
 - **Live updates**: one Server-Sent Events stream (`/api/events`). If it drops,
   the app reconnects and re-syncs automatically; there is no polling timer in the
-  browser.
+  browser. The only timers are the visible scheduled-job countdown and one
+  `setTimeout` per queue to refresh at its next window boundary.
+
+### Queues and queue windows
+
+- Every job belongs to a queue; the built-in **Default** queue (id `default`)
+  always exists, can be renamed, and cannot be deleted. Create additional queues
+  in **Manage queues** (header).
+- Queues are dispatched top to bottom in the order shown in **Manage queues**
+  (↑/↓). Each queue can set a **concurrent limit**; **Use global** inherits the
+  Settings `maxConcurrent`. The lower per-queue cap applies, and the global cap
+  always wins across all queues.
+- **Pause/Resume** on a queue stops new starts in that queue only; downloads
+  already running continue. A paused queue's queued jobs stay put. The global
+  queue pause in the header halts new starts in every queue.
+- A queue can have a recurring **open window**: start/end times (exclusive end;
+  the range may cross midnight, e.g. `22:00`–`02:00`), day checkboxes, and an
+  IANA timezone. Day lists apply to the start day for windows that cross
+  midnight. DST gaps move forward, and ambiguous times use the earlier instant.
+  Outside its window the queue is **closed**: no new starts, but running
+  downloads are never paused and finish normally. Queued jobs start at the next
+  boundary without a restart.
+- Deleting a non-empty queue requires choosing a **Move jobs to** target; all of
+  its jobs (any status) move to the end of that queue first. The Default queue
+  cannot be deleted.
+- `start-at` scheduling is independent of queue windows: a due scheduled job
+  becomes `queued` in its queue, and the queue's pause/window/cap then decide
+  when it actually downloads.
+
+### Bandwidth rules
+
+- Rules override the global download/upload limits from **Settings** while
+  their weekly window is active. They are evaluated top to bottom; the **first
+  enabled matching rule wins**. Disable a rule or reorder it to change priority.
+- Each rule has a name, time window (start/end, may cross midnight), day
+  checkboxes, an IANA timezone, and download/upload limits entered in KB/s
+  (`0` = unlimited). Example: `Work hours` — Mon–Fri `09:00`–`17:00`,
+  `Europe/Berlin`, download `1024` KB/s, upload `128` KB/s. Another example:
+  `Night` — every day `22:00`–`06:00`, download `0`, upload `0` for unlimited.
+- When no enabled rule matches, the fallback limits from **Settings**
+  (`maxOverallDownloadLimit` / `maxOverallUploadLimit`) apply. Editing the
+  fallback takes effect immediately when no rule matches and is used whenever a
+  rule window is inactive.
+- Limits are applied as aria2 **global** options, so per-job `maxDownloadLimit`
+  still applies on top (aria2 uses the lower of the two). Changes apply
+  immediately, and active rules survive aria2 respawns and container restarts
+  because they are re-evaluated from SQLite on boot.
 
 ### Scheduling and repeats
 
@@ -182,11 +241,17 @@ enable-dht=true
 
 ## 6. Container internals (what to expect)
 
+- **Upgrading from schema v1:** on first boot the app automatically migrates
+  `/config/app.db` to schema v2 (adds `queues` + `speed_rules`, seeds the
+  Default queue, and moves every existing job into it). The migration is
+  idempotent and safe to restart after. Back up `./config` before upgrading —
+  downgrading to an older image is not supported once migrated.
 - PID 1 is `tini`, which forwards signals and reaps zombies; the app is a child.
 - `ariawebui serve` starts, opens/migrates SQLite, ensures the RPC secret, spawns
   `aria2c` with fixed safe flags (RPC on loopback, `--continue=true`,
   `--auto-save-interval=1`, `--file-allocation=none`, etc.), waits for RPC,
-  reconciles state, then serves HTTP.
+  reconciles state, applies effective settings and active speed limits, then
+  serves HTTP.
 - If `aria2c` dies, a supervisor restarts it with backoff (1 s doubling to 30 s)
   and reconciles again after each restart. The UI shows "aria2 offline" until it
   is back.
@@ -211,16 +276,25 @@ All responses are JSON unless noted. Errors use
 | `GET /api/health` | Public health: `{ok, aria2:{connected, version}}` (`200`, or `503` with `ok:false` when aria2 is unreachable); always reachable without login. |
 | `POST /api/auth/login` | `{"password":"..."}` → sets `ariawebui_session` cookie; `401` on failure (250 ms delay). |
 | `POST /api/auth/logout` | Clears the caller's session cookie and invalidates that token. |
-| `GET /api/overview` | Speeds, active/waiting/stopped counts, `queuePaused`, `aria2Connected`. |
-| `GET /api/jobs[?status=...]` | List jobs (live fields included while downloading). |
-| `POST /api/jobs` | Create URI/magnet job (`application/json`) or `.torrent`/`.metalink` upload (`multipart/form-data`). |
-| `PATCH /api/jobs/{id}` | Edit queued/scheduled job: `dir`, `options`, `scheduledAt`, `repeat`, `timezone` (explicit `null` clears). |
+| `GET /api/overview` | Speeds, active/waiting/stopped counts, `queuePaused`, `aria2Connected`, `effectiveDownloadLimit`, `effectiveUploadLimit`. |
+| `GET /api/jobs[?status=...&queueId=...]` | List jobs (live fields included while downloading); optional queue filter. |
+| `POST /api/jobs` | Create URI/magnet job (`application/json`) or `.torrent`/`.metalink` upload (`multipart/form-data`). Accepts optional `queueId` (default `default`; unknown → 400). |
+| `PATCH /api/jobs/{id}` | Edit queued/scheduled job: `dir`, `options`, `scheduledAt`, `repeat`, `timezone`, `queueId` (queue changes only while scheduled/queued); explicit `null` clears where allowed. |
 | `DELETE /api/jobs/{id}[?deleteFiles=true]` | Remove a job; optionally delete its files under `/downloads`. |
 | `POST /api/jobs/{id}/pause\|resume\|cancel\|retry\|start-now` | Job actions (body `{}`). |
-| `PUT /api/queue/order` | `{"ids":[...]}` — permutation of all currently queued job ids. |
+| `GET/POST /api/queues` | List queues ordered by `position, id` / create `{name, maxConcurrent?, schedule?}` (`201`; duplicate name → `409`). |
+| `PATCH/DELETE /api/queues/{id}` | Patch `name` / `maxConcurrent` (`null` = inherit global) / `schedule` (`null` clears). Delete requires `?moveTo=<queueId>` while non-empty; Default queue → `409`. |
+| `POST /api/queues/{id}/pause\|resume` | Per-queue pause flag (body `{}`); running downloads keep going. |
+| `PUT /api/queues/order` | `{"ids":[...]}` — permutation of all queue ids, rewrites dispatch order. |
+| `PUT /api/queues/{id}/order` | `{"ids":[...]}` — permutation of that queue's queued job ids. |
+| `PUT /api/queue/order` | Alias for `PUT /api/queues/default/order`. |
 | `POST /api/queue/pause\|resume` | Global queue pause toggle. |
-| `GET /api/settings`, `PUT /api/settings` | Read / partially update runtime settings. |
-| `GET /api/events` | SSE stream: `snapshot`, `jobs`, `stats`, `resync` events. |
+| `GET/POST /api/speed-rules` | List rules / create `{name, enabled?, startMinute, endMinute, days, timezone, downloadLimit?, uploadLimit?}` (`201`; duplicate name → `409`). |
+| `PATCH/DELETE /api/speed-rules/{id}` | Partial update / delete a bandwidth rule. |
+| `PUT /api/speed-rules/order` | `{"ids":[...]}` — permutation of all rule ids, sets evaluation order. |
+| `GET /api/speed-rules/active` | Current `{downloadLimit, uploadLimit, ruleId}`. |
+| `GET /api/settings`, `PUT /api/settings` | Read / partially update runtime settings; overall limits are the fallback for bandwidth rules. |
+| `GET /api/events` | SSE stream: `snapshot` (`{jobs, overview, queues}`), `jobs`, `stats`, `queues`, `resync` events. |
 
 When `APP_PASSWORD` is set, every `/api/*` route except `/api/health` and
 `/api/auth/login` requires a valid session cookie (including `/api/events`).
@@ -271,7 +345,7 @@ curl -i -b cookies.txt -X POST -H 'Content-Type: application/json' \
 | `permission denied` creating `app.db` or downloads | Bind mounts must be writable by uid 1000: `sudo chown -R 1000:1000 ./config ./downloads`, or use named volumes. |
 | UI loads but "aria2 offline" | Another process on the host/network namespace is using `ARIA2_RPC_PORT` (default 6800) inside the container (rare); check logs for `aria2c exited unexpectedly`. The supervisor retries with backoff. |
 | 401 on every request after restart | With `APP_PASSWORD` set, sessions are in-memory: simply log in again. |
-| A scheduled job did not start at the exact second | It becomes `queued` on time, but downloads start only when a concurrency slot is free and the queue is not paused. |
+| A scheduled job did not start at the exact second | It becomes `queued` on time, but downloads start only when its queue is open (not paused and inside any schedule window), the queue cap and global concurrency have a free slot, and the global queue is not paused. |
 | Torrent shows no peers | Outbound peer traffic works without extra config; uncomment the BT port lines in `docker-compose.yml` for inbound peers and set `listen-port`/`dht-listen-port` in `/config/aria2.conf`. |
 | Failed download | History shows aria2's `errorCode` and `errorMessage`; fix the source (e.g. 404/dead URL) and press **Retry**. |
 | Forgot password | Edit `APP_PASSWORD` in `docker-compose.yml` (or unset it) and `docker compose up -d`. |
@@ -284,10 +358,23 @@ curl -i -b cookies.txt -X POST -H 'Content-Type: application/json' \
 - **Seeding**: by default `seedTime=0`, so torrents stop once complete and leave
   the queue. Increase **Seed time** in Settings if you want to seed for a while;
   seeding torrents continue to occupy the slot they were started in.
-- **Concurrency**: the app enforces `maxConcurrent` by only starting that many
-  jobs in aria2; aria2's own `max-concurrent-downloads` is fixed at 64 so its
-  queue never throttles the app's dispatcher. Queue order and slots are owned by
-  the app, not aria2.
+- **Concurrency**: the app enforces global `maxConcurrent` and each queue's
+  optional cap by only starting that many jobs in aria2; aria2's own
+  `max-concurrent-downloads` is fixed at 64 so its queue never throttles the
+  app's dispatcher. Queue order, per-queue order, and slots are owned by the
+  app, not aria2. The global cap always wins over per-queue caps.
+- **Queue windows don't pause running downloads**: closing a queue's window
+  stops new starts in that queue only; downloads already running continue to
+  completion. Pausing a queue behaves the same way. Use the per-job Pause action
+  or global queue pause when you want to stop starts everywhere.
+- **Bandwidth rules are aria2 global limits**: rules apply to the aria2 process
+  as a whole (like Settings limits), not per queue. Per-job `maxDownloadLimit`
+  still applies on top and aria2 uses the lower value. Rules never modify
+  per-job options, and changing limits does not restart running downloads.
+- **Windows are evaluated in their own timezone**: queue windows and bandwidth
+  rules store an IANA timezone and resolve times server-side with `chrono-tz`;
+  DST gaps shift forward and ambiguous times pick the earlier instant. For
+  windows crossing midnight, the day list refers to the start day.
 - **Single user, single replica**: sessions and the login rate-limit-free simple
   gate are designed for one person on a trusted network; there is no multi-user
   isolation or horizontal scaling.

@@ -1,20 +1,89 @@
 use crate::aria2::rpc::RpcError;
 use crate::db;
 use crate::errors::lock_db;
-use crate::models::{Kind, Status};
+use crate::models::{Job, Kind, Status};
 use crate::services::jobs::{job_to_aria2_options, now_epoch, read_upload_base64};
+use crate::services::queues::{queue_next_change_at, queue_open};
 use crate::state::AppState;
 use std::sync::Arc;
+use std::time::Duration;
 
 pub async fn run_dispatcher(state: Arc<AppState>) {
     loop {
-        tokio::select! {
-            _ = state.dispatch_notify.notified() => {
-                dispatch_loop(&state).await;
+        dispatch_loop(&state).await;
+        // Refresh computed open/closed badges and nextChangeAt after fills/boundaries.
+        state.emit_queues();
+        let next = next_dispatch_wake(&state);
+        match next {
+            Some(ts) => {
+                let delay = (ts - now_epoch()).max(0) as u64;
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
+                    _ = state.dispatch_notify.notified() => {}
+                    _ = state.shutdown.cancelled() => break,
+                }
             }
-            _ = state.shutdown.cancelled() => break,
+            None => {
+                tokio::select! {
+                    _ = state.dispatch_notify.notified() => {}
+                    _ = state.shutdown.cancelled() => break,
+                }
+            }
         }
     }
+}
+
+/// Earliest window boundary among queues that have queued work, so the
+/// dispatcher wakes exactly when a closed queue opens or an open one closes.
+fn next_dispatch_wake(state: &AppState) -> Option<i64> {
+    let db = lock_db(&state.db).ok()?;
+    let queues = db::list_queues(&db).ok()?;
+    let now = now_epoch();
+    let mut best: Option<i64> = None;
+    for q in &queues {
+        if q.schedule.is_none() {
+            continue;
+        }
+        let has_work = db::count_queued_in_queue(&db, &q.id).unwrap_or(0) > 0;
+        if !has_work {
+            continue;
+        }
+        if let Some(ts) = queue_next_change_at(q, now) {
+            best = Some(best.map_or(ts, |b: i64| b.min(ts)));
+        }
+    }
+    best
+}
+
+/// Pick the next queued job allowed to start: queues in `position` order, only
+/// open (not paused, inside schedule window), respecting both the per-queue cap
+/// (`queue.maxConcurrent ?? settings.maxConcurrent`) and the global cap.
+fn select_next_job(state: &AppState) -> Option<Job> {
+    let db = lock_db(&state.db).ok()?;
+    let settings = db::get_settings(&db).ok()?;
+    if settings.queue_paused {
+        return None;
+    }
+    let global_active = db::active_count(&db).ok()?;
+    if global_active >= settings.max_concurrent {
+        return None;
+    }
+    let queues = db::list_queues(&db).ok()?;
+    let now = now_epoch();
+    for q in queues {
+        if !queue_open(&q, now) {
+            continue;
+        }
+        let cap = q.max_concurrent.unwrap_or(settings.max_concurrent);
+        let queue_active = db::active_in_queue(&db, &q.id).ok()?;
+        if queue_active >= cap {
+            continue;
+        }
+        if let Ok(Some(job)) = db::next_queued_in_queue(&db, &q.id) {
+            return Some(job);
+        }
+    }
+    None
 }
 
 pub async fn dispatch_loop(state: &Arc<AppState>) {
@@ -26,31 +95,7 @@ pub async fn dispatch_loop(state: &Arc<AppState>) {
         {
             break;
         }
-        let (queue_paused, max_concurrent, active, next) = {
-            let Ok(db) = lock_db(&state.db) else {
-                break;
-            };
-            let settings = match db::get_settings(&db) {
-                Ok(s) => s,
-                Err(e) => {
-                    tracing::warn!("dispatcher settings read failed: {e}");
-                    break;
-                }
-            };
-            let active = db::active_count(&db).unwrap_or(0);
-            let next = match db::next_queued(&db) {
-                Ok(n) => n,
-                Err(e) => {
-                    tracing::warn!("dispatcher queue read failed: {e}");
-                    break;
-                }
-            };
-            (settings.queue_paused, settings.max_concurrent, active, next)
-        };
-        if queue_paused || active >= max_concurrent {
-            break;
-        }
-        let Some(job) = next else {
+        let Some(job) = select_next_job(state) else {
             break;
         };
         let now = now_epoch();

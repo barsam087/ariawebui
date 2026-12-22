@@ -1,5 +1,6 @@
 use crate::models::Overview;
 use crate::services::jobs::list_jobs;
+use crate::services::queues::list_queues;
 use crate::state::AppState;
 use axum::extract::State;
 use axum::response::IntoResponse;
@@ -13,7 +14,7 @@ use tokio::sync::broadcast::error::RecvError;
 pub async fn events(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     // Subscribe before taking the snapshot so no event between the two is lost.
     let rx = state.events.subscribe();
-    let jobs = list_jobs(&state, None).unwrap_or_default();
+    let jobs = list_jobs(&state, None, None).unwrap_or_default();
     let overview = state.overview().unwrap_or(Overview {
         download_speed: 0,
         upload_speed: 0,
@@ -22,8 +23,11 @@ pub async fn events(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         stopped: 0,
         queue_paused: false,
         aria2_connected: false,
+        effective_download_limit: 0,
+        effective_upload_limit: 0,
     });
-    let snapshot = crate::events::snapshot_data(&jobs, &overview).to_string();
+    let queues = list_queues(&state).unwrap_or_default();
+    let snapshot = crate::events::snapshot_data(&jobs, &overview, &queues).to_string();
     let stream = stream::unfold((rx, Some(snapshot)), |(mut rx, first)| async move {
         if let Some(data) = first {
             let ev = SseEvent::default().event("snapshot").data(data);

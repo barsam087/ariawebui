@@ -126,6 +126,43 @@ export function jobDisplayName(job: {
   return 'Untitled download';
 }
 
+export const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+export const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+/** Minute-of-day (0..1440) -> "HH:MM" ("24:00" for the end of day). */
+export function minutesToTime(minutes: number): string {
+  if (minutes >= 1440) return '24:00';
+  const m = Math.max(0, Math.floor(minutes));
+  return `${pad2(Math.floor(m / 60))}:${pad2(m % 60)}`;
+}
+
+/** "HH:MM" (or "24:00") -> minute-of-day, or null when invalid. */
+export function timeToMinutes(value: string): number | null {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (h === 24 && m === 0) return 1440;
+  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return h * 60 + m;
+}
+
+export function formatDays(days: number[]): string {
+  if (days.length === 7) return 'Every day';
+  const sorted = [...new Set(days)].sort((a, b) => a - b);
+  if (sorted.join(',') === '1,2,3,4,5') return 'Weekdays';
+  if (sorted.join(',') === '0,6') return 'Weekends';
+  return sorted.map((d) => DAY_LABELS[d] ?? String(d)).join(', ');
+}
+
+export function formatWindow(startMinute: number, endMinute: number, days: number[], timezone: string): string {
+  return `${formatDays(days)} ${minutesToTime(startMinute)}–${minutesToTime(endMinute)} (${timezone})`;
+}
+
 export function durationBetween(start: number | null, end: number | null): string {
   if (!start || !end || end < start) return '—';
   return formatDuration(end - start);

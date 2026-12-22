@@ -9,12 +9,13 @@ import {
   type ReactNode,
 } from 'react';
 import { ApiError, api, fetchSnapshot, setUnauthorizedHandler } from './api';
-import type { Job, JobsDelta, Overview, Snapshot } from './types';
+import type { Job, JobsDelta, Overview, Queue, QueuesDelta, Snapshot } from './types';
 
 export type AuthState = 'loading' | 'ok' | 'needsLogin';
 
 export interface AppState {
   jobs: Record<string, Job>;
+  queues: Queue[];
   overview: Overview;
   auth: AuthState;
   connected: boolean;
@@ -28,10 +29,13 @@ const EMPTY_OVERVIEW: Overview = {
   stopped: 0,
   queuePaused: false,
   aria2Connected: false,
+  effectiveDownloadLimit: 0,
+  effectiveUploadLimit: 0,
 };
 
 const initialState: AppState = {
   jobs: {},
+  queues: [],
   overview: EMPTY_OVERVIEW,
   auth: 'loading',
   connected: false,
@@ -40,6 +44,7 @@ const initialState: AppState = {
 type Action =
   | { type: 'snapshot'; snapshot: Snapshot }
   | { type: 'delta'; delta: JobsDelta }
+  | { type: 'queues'; queues: Queue[] }
   | { type: 'overview'; overview: Overview }
   | { type: 'auth'; auth: AuthState }
   | { type: 'connected'; connected: boolean };
@@ -49,7 +54,8 @@ function reducer(state: AppState, action: Action): AppState {
     case 'snapshot': {
       const jobs: Record<string, Job> = {};
       for (const j of action.snapshot.jobs) jobs[j.id] = j;
-      return { ...state, jobs, overview: action.snapshot.overview };
+      const queues = action.snapshot.queues ?? state.queues;
+      return { ...state, jobs, queues, overview: action.snapshot.overview };
     }
     case 'delta': {
       const jobs = { ...state.jobs };
@@ -66,6 +72,8 @@ function reducer(state: AppState, action: Action): AppState {
       }
       return touched ? { ...state, jobs } : state;
     }
+    case 'queues':
+      return { ...state, queues: action.queues };
     case 'overview':
       return { ...state, overview: action.overview };
     case 'auth':
@@ -160,6 +168,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       try {
         const delta = JSON.parse((ev as MessageEvent).data) as JobsDelta;
         dispatch({ type: 'delta', delta });
+      } catch {
+        // ignore
+      }
+    });
+    es.addEventListener('queues', (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as QueuesDelta;
+        if (Array.isArray(data.queues)) dispatch({ type: 'queues', queues: data.queues });
       } catch {
         // ignore
       }

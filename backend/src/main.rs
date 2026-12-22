@@ -4,6 +4,7 @@ use ariawebui::aria2::gateway::RealAria2;
 use ariawebui::aria2::process;
 use ariawebui::config::Config;
 use ariawebui::db;
+use ariawebui::services::bandwidth::run_bandwidth;
 use ariawebui::services::dispatcher::run_dispatcher;
 use ariawebui::services::poller::run_poller;
 use ariawebui::services::reconcile::reconcile_on_boot;
@@ -89,9 +90,11 @@ async fn run_serve() -> anyhow::Result<()> {
     let scheduler = tokio::spawn(run_scheduler(state.clone()));
     let dispatcher = tokio::spawn(run_dispatcher(state.clone()));
     let poller = tokio::spawn(run_poller(state.clone()));
+    let bandwidth = tokio::spawn(run_bandwidth(state.clone()));
     state.notify_dispatch();
     state.notify_poll();
     state.notify_schedule();
+    state.notify_bandwidth();
 
     let app = api::build_router(state.clone());
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", config.app_port))
@@ -110,7 +113,7 @@ async fn run_serve() -> anyhow::Result<()> {
 
     // aria2 is shut down gracefully by the supervisor; wait for it (bounded).
     let _ = tokio::time::timeout(Duration::from_secs(8), supervisor).await;
-    for h in [scheduler, dispatcher, poller] {
+    for h in [scheduler, dispatcher, poller, bandwidth] {
         let _ = tokio::time::timeout(Duration::from_secs(1), h).await;
     }
     Ok(())

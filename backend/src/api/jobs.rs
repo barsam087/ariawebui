@@ -14,15 +14,17 @@ use serde_json::{Map, Value};
 use std::sync::Arc;
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ListQuery {
     pub status: Option<String>,
+    pub queue_id: Option<String>,
 }
 
 pub async fn list(
     State(state): State<Arc<AppState>>,
     Query(q): Query<ListQuery>,
 ) -> Result<Json<Vec<crate::models::Job>>, AppError> {
-    let jobs = list_jobs(&state, q.status.as_deref())?;
+    let jobs = list_jobs(&state, q.status.as_deref(), q.queue_id.as_deref())?;
     Ok(Json(jobs))
 }
 
@@ -34,6 +36,8 @@ struct CreateBody {
     uris: Option<Vec<String>>,
     #[serde(default)]
     dir: Option<String>,
+    #[serde(default)]
+    queue_id: Option<String>,
     #[serde(default)]
     options: Option<Map<String, Value>>,
     #[serde(default)]
@@ -82,6 +86,7 @@ pub async fn create(
                 kind,
                 uris: b.uris,
                 dir: b.dir.unwrap_or_default(),
+                queue_id: b.queue_id,
                 options: b.options.unwrap_or_default(),
                 scheduled_at: b.scheduled_at,
                 repeat: b.repeat,
@@ -96,6 +101,7 @@ pub async fn create(
         let mut kind: Option<String> = None;
         let mut file: Option<(String, Vec<u8>)> = None;
         let mut dir = String::new();
+        let mut queue_id: Option<String> = None;
         let mut options = Map::new();
         let mut scheduled_at: Option<i64> = None;
         let mut repeat: Option<String> = None;
@@ -120,6 +126,7 @@ pub async fn create(
                 }
                 "kind" => kind = Some(text_field(field).await?),
                 "dir" => dir = text_field(field).await?,
+                "queueId" => queue_id = Some(text_field(field).await?),
                 "options" => {
                     let s = text_field(field).await?;
                     if !s.trim().is_empty() {
@@ -159,6 +166,7 @@ pub async fn create(
                 kind,
                 uris: None,
                 dir,
+                queue_id,
                 options,
                 scheduled_at,
                 repeat: parse_repeat_opt(repeat)?,
@@ -204,6 +212,8 @@ pub struct PatchBody {
     dir: Option<String>,
     #[serde(default)]
     options: Option<Map<String, Value>>,
+    #[serde(default)]
+    queue_id: Option<String>,
 }
 
 pub async fn patch(
@@ -220,6 +230,7 @@ pub async fn patch(
             timezone: body.timezone,
             dir: body.dir,
             options: body.options,
+            queue_id: body.queue_id,
         },
     )?;
     Ok(Json(job))

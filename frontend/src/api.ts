@@ -1,4 +1,15 @@
-import type { CreateJobJson, Job, Overview, Settings, Snapshot } from './types';
+import type {
+  CreateJobJson,
+  CreateQueueJson,
+  CreateSpeedRuleJson,
+  EffectiveLimits,
+  Job,
+  Overview,
+  Queue,
+  Settings,
+  Snapshot,
+  SpeedRule,
+} from './types';
 
 export class ApiError extends Error {
   status: number;
@@ -67,16 +78,62 @@ export const api = {
       `/api/jobs/${encodeURIComponent(id)}?deleteFiles=${deleteFiles}`,
       { method: 'DELETE', body: '{}' },
     ),
+  // Queues
+  queues: () => apiFetch<Queue[]>('/api/queues'),
+  createQueue: (body: CreateQueueJson) =>
+    apiFetch<Queue>('/api/queues', { method: 'POST', body: JSON.stringify(body) }),
+  patchQueue: (id: string, patch: Partial<CreateQueueJson>) =>
+    apiFetch<Queue>(`/api/queues/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteQueue: (id: string, moveTo?: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/queues/${encodeURIComponent(id)}${moveTo ? `?moveTo=${encodeURIComponent(moveTo)}` : ''}`,
+      { method: 'DELETE', body: '{}' },
+    ),
+  pauseQueueById: (id: string) =>
+    apiFetch<Queue>(`/api/queues/${encodeURIComponent(id)}/pause`, { method: 'POST', body: '{}' }),
+  resumeQueueById: (id: string) =>
+    apiFetch<Queue>(`/api/queues/${encodeURIComponent(id)}/resume`, { method: 'POST', body: '{}' }),
+  reorderQueues: (ids: string[]) =>
+    apiFetch<{ ok: boolean }>('/api/queues/order', { method: 'PUT', body: JSON.stringify({ ids }) }),
+  reorderQueueJobs: (queueId: string, ids: string[]) =>
+    apiFetch<{ ok: boolean }>(`/api/queues/${encodeURIComponent(queueId)}/order`, {
+      method: 'PUT',
+      body: JSON.stringify({ ids }),
+    }),
+  // Global queue aliases (legacy default queue order).
   reorderQueue: (ids: string[]) =>
     apiFetch<{ ok: boolean }>('/api/queue/order', { method: 'PUT', body: JSON.stringify({ ids }) }),
   pauseQueue: () => apiFetch<Settings>('/api/queue/pause', { method: 'POST', body: '{}' }),
   resumeQueue: () => apiFetch<Settings>('/api/queue/resume', { method: 'POST', body: '{}' }),
+  // Bandwidth rules
+  speedRules: () => apiFetch<SpeedRule[]>('/api/speed-rules'),
+  createSpeedRule: (body: CreateSpeedRuleJson) =>
+    apiFetch<SpeedRule>('/api/speed-rules', { method: 'POST', body: JSON.stringify(body) }),
+  patchSpeedRule: (id: string, patch: Partial<CreateSpeedRuleJson>) =>
+    apiFetch<SpeedRule>(`/api/speed-rules/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteSpeedRule: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/speed-rules/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      body: '{}',
+    }),
+  reorderSpeedRules: (ids: string[]) =>
+    apiFetch<{ ok: boolean }>('/api/speed-rules/order', {
+      method: 'PUT',
+      body: JSON.stringify({ ids }),
+    }),
+  activeSpeedRule: () => apiFetch<EffectiveLimits>('/api/speed-rules/active'),
   login: (password: string) =>
     apiFetch<void>('/api/auth/login', { method: 'POST', body: JSON.stringify({ password }) }),
   logout: () => apiFetch<void>('/api/auth/logout', { method: 'POST', body: '{}' }),
 };
 
 export async function fetchSnapshot(): Promise<Snapshot> {
-  const [jobs, overview] = await Promise.all([api.jobs(), api.overview()]);
-  return { jobs, overview };
+  const [jobs, overview, queues] = await Promise.all([api.jobs(), api.overview(), api.queues()]);
+  return { jobs, overview, queues };
 }

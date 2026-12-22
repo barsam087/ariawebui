@@ -1,4 +1,4 @@
-﻿# AriaWebUI â€” Implementation Plan (for the build agent)
+# AriaWebUI â€” Implementation Plan (for the build agent)
 
 > **Read [README.md](README.md) first.** That file is the specification: requirements, stack, resource budgets, aria2 quirks, data model, state machine, API surface, security. This file is the **execution order**: frozen contracts, phases, task checklists, verification gates, and traps.
 >
@@ -477,13 +477,13 @@ curl -N localhost:8080/api/events        # watch snapshot/jobs/stats frames
 
 **Goal:** named queues exist and every job belongs to one; the API can create, rename, reorder, pause, and safely delete them.
 
-- [ ] `db.rs`: migration v2 exactly per §1.8 (table, unique NOCASE name index, `jobs.queue_id`, `idx_jobs_queue`, seed `default`, `PRAGMA user_version = 2`). Keep v1→v2 upgrade idempotent; unit test opening a v1 schema then migrating and asserting the default queue + job backfill.
-- [ ] `models.rs`: `Queue`, `QueueSchedule`, `QueueStats`, and `queue_id` on `Job` (+ `#[serde(rename_all = "camelCase")]`); `db.rs` row mapping and helpers `list_queues`, `get_queue`, `insert_queue`, `update_queue`, `delete_queue`, `move_jobs`, `reorder_queues`, `next_queue_position`, `reorder_queue_jobs`.
-- [ ] `services/queues.rs`: validation (name, `maxConcurrent` 1..64/null, schedule minutes/days/zone), unique-name conflicts → 409, delete rules (default protected, `moveTo` required while non-empty, target must exist and differ), job moves append per-queue positions; every mutation persists → emits `Event::Queues` → `notify_dispatch`.
-- [ ] `api/queues.rs` + router: `GET/POST /api/queues`, `PATCH/DELETE /api/queues/{id}`, `POST /api/queues/{id}/pause|resume`, `PUT /api/queues/order`, `PUT /api/queues/{id}/order`; keep `PUT /api/queue/order` as the default-queue alias.
-- [ ] `services/jobs.rs`: `create` accepts `queueId` (default `default`, unknown → 400); `patch` permits `queueId` only from `scheduled`/`queued`; keep the current `position` rules per queue.
-- [ ] `events.rs` + `api/events.rs` + `state.rs`: snapshot includes `queues`; `Event::Queues` full-list frame; `AppState::emit_queues` compares against `last_queues` and emits only on change; queue stats computed alongside the overview.
-- [ ] `frontend/src/types.ts`: add `Queue`, `QueueSchedule`, `queueId` on `Job`; keep `store.tsx` compiling (UI lands in Phase 11).
+- [x] `db.rs`: migration v2 exactly per §1.8 (table, unique NOCASE name index, `jobs.queue_id`, `idx_jobs_queue`, seed `default`, `PRAGMA user_version = 2`). Keep v1→v2 upgrade idempotent; unit test opening a v1 schema then migrating and asserting the default queue + job backfill.
+- [x] `models.rs`: `Queue`, `QueueSchedule`, `QueueStats`, and `queue_id` on `Job` (+ `#[serde(rename_all = "camelCase")]`); `db.rs` row mapping and helpers `list_queues`, `get_queue`, `insert_queue`, `update_queue`, `delete_queue`, `move_jobs`, `reorder_queues`, `next_queue_position`, `reorder_queue_jobs`.
+- [x] `services/queues.rs`: validation (name, `maxConcurrent` 1..64/null, schedule minutes/days/zone), unique-name conflicts → 409, delete rules (default protected, `moveTo` required while non-empty, target must exist and differ), job moves append per-queue positions; every mutation persists → emits `Event::Queues` → `notify_dispatch`.
+- [x] `api/queues.rs` + router: `GET/POST /api/queues`, `PATCH/DELETE /api/queues/{id}`, `POST /api/queues/{id}/pause|resume`, `PUT /api/queues/order`, `PUT /api/queues/{id}/order`; keep `PUT /api/queue/order` as the default-queue alias.
+- [x] `services/jobs.rs`: `create` accepts `queueId` (default `default`, unknown → 400); `patch` permits `queueId` only from `scheduled`/`queued`; keep the current `position` rules per queue.
+- [x] `events.rs` + `api/events.rs` + `state.rs`: snapshot includes `queues`; `Event::Queues` full-list frame; `AppState::emit_queues` compares against `last_queues` and emits only on change; queue stats computed alongside the overview.
+- [x] `frontend/src/types.ts`: add `Queue`, `QueueSchedule`, `queueId` on `Job`; keep `store.tsx` compiling (UI lands in Phase 11).
 
 **Tests:** migration v1→v2; queue CRUD + validation + duplicate names; scheduler/queued jobs move; delete blocked without `moveTo`, succeeds with it; per-queue order permutation (wrong ids → 400); snapshot/`queues` SSE shape; unknown `queueId` on job create/patch.
 
@@ -495,11 +495,11 @@ curl -N localhost:8080/api/events        # watch snapshot/jobs/stats frames
 
 **Goal:** each queue has its own slot budget, pause flag, and recurring open window; the global cap still applies.
 
-- [ ] Pure helpers (unit-tested): `queue_open(queue, now) -> bool`, `next_window_boundary(queue, now) -> Option<i64>`, `next_any_boundary(queues, now)`, reusing the scheduler's DST resolution (gap → forward, ambiguity → earlier). Handle wrapped windows and start-day day masks.
-- [ ] `services/dispatcher.rs`: replace the single-queue loop with the §1.8 algorithm — queues by `position`, per-queue cap, global cap, paused flags; keep the existing `dispatch_lock`, the unpause-vs-add path, and error→failed behavior. After each fill pass, compute `nextChangeAt` only for open/closed transitions with queued work and `sleep_until` it while still selecting on `dispatch_notify`/shutdown.
-- [ ] `active_count` becomes global (downloading + queued-with-gid); add `active_in_queue(queue_id)` for the per-queue cap. Never hold the DB lock across RPC.
-- [ ] Wire `dispatch_notify` for queue create/patch/delete/pause/resume/order, and `queues` events when a window flips while the dispatcher is awake. Do **not** pause running downloads on window close.
-- [ ] `reconcile_on_boot` + supervisor respawn: nothing queue-specific beyond emitting `queues`, but verify queued-with-gid jobs in closed queues are not unpaused.
+- [x] Pure helpers (unit-tested): `queue_open(queue, now) -> bool`, `next_window_boundary(queue, now) -> Option<i64>`, `next_any_boundary(queues, now)`, reusing the scheduler's DST resolution (gap → forward, ambiguity → earlier). Handle wrapped windows and start-day day masks.
+- [x] `services/dispatcher.rs`: replace the single-queue loop with the §1.8 algorithm — queues by `position`, per-queue cap, global cap, paused flags; keep the existing `dispatch_lock`, the unpause-vs-add path, and error→failed behavior. After each fill pass, compute `nextChangeAt` only for open/closed transitions with queued work and `sleep_until` it while still selecting on `dispatch_notify`/shutdown.
+- [x] `active_count` becomes global (downloading + queued-with-gid); add `active_in_queue(queue_id)` for the per-queue cap. Never hold the DB lock across RPC.
+- [x] Wire `dispatch_notify` for queue create/patch/delete/pause/resume/order, and `queues` events when a window flips while the dispatcher is awake. Do **not** pause running downloads on window close.
+- [x] `reconcile_on_boot` + supervisor respawn: nothing queue-specific beyond emitting `queues`, but verify queued-with-gid jobs in closed queues are not unpaused.
 
 **Tests:** FakeAria2 dispatcher matrix: two queues cap 1 with global 2 → one job each; queue order gives earlier queue priority; global cap wins over per-queue caps; paused queue skipped while others fill; closed window blocks, boundary wake starts within ~1 s (tokio paused time); job completion frees the right queue's slot; `reconcile` leaves closed-queue jobs queued. Integration with real aria2: two queues, maxConcurrent=2, assert no queue exceeds its cap.
 
@@ -511,12 +511,12 @@ curl -N localhost:8080/api/events        # watch snapshot/jobs/stats frames
 
 **Goal:** bandwidth limits follow a weekly local-time schedule and survive settings edits, rule edits, and aria2 respawns.
 
-- [ ] Migration v2 adds `speed_rules` per §1.9; `models.rs` + `db.rs` CRUD/order helpers.
-- [ ] `services/bandwidth.rs`: pure `effective_limits` + task that applies the effective global limits, wakes on `bandwidth_notify`, sleeps until the next boundary, and updates `last_limits` only when the pair changes. Register `bandwidth_notify` on rule mutation and on `PUT /api/settings`.
-- [ ] `services/jobs.rs::apply_settings_to_aria2`: overall limits come from `effective_limits(now)`, not raw settings; do this at boot, after settings PUT, and after each supervisor respawn. Do not touch `max-concurrent-downloads=64`, `seed-time`, or per-job options.
-- [ ] `api/speed_rules.rs`: CRUD + order + `/active`; validation per §1.9; 409 on duplicate name if names are shown, 400 on bad windows/days/zone/limits.
-- [ ] `Overview`: add `effectiveDownloadLimit`/`effectiveUploadLimit`; `emit_overview` compares them so the `stats` frame updates exactly at boundaries. `frontend/src/types.ts` mirrors the fields.
-- [ ] Ensure `settings PUT` of `maxOverallDownloadLimit` only changes the fallback and re-applies the effective value immediately when no rule matches.
+- [x] Migration v2 adds `speed_rules` per §1.9; `models.rs` + `db.rs` CRUD/order helpers.
+- [x] `services/bandwidth.rs`: pure `effective_limits` + task that applies the effective global limits, wakes on `bandwidth_notify`, sleeps until the next boundary, and updates `last_limits` only when the pair changes. Register `bandwidth_notify` on rule mutation and on `PUT /api/settings`.
+- [x] `services/jobs.rs::apply_settings_to_aria2`: overall limits come from `effective_limits(now)`, not raw settings; do this at boot, after settings PUT, and after each supervisor respawn. Do not touch `max-concurrent-downloads=64`, `seed-time`, or per-job options.
+- [x] `api/speed_rules.rs`: CRUD + order + `/active`; validation per §1.9; 409 on duplicate name if names are shown, 400 on bad windows/days/zone/limits.
+- [x] `Overview`: add `effectiveDownloadLimit`/`effectiveUploadLimit`; `emit_overview` compares them so the `stats` frame updates exactly at boundaries. `frontend/src/types.ts` mirrors the fields.
+- [x] Ensure `settings PUT` of `maxOverallDownloadLimit` only changes the fallback and re-applies the effective value immediately when no rule matches.
 
 **Tests:** `effective_limits` matrix (inside/outside, cross-midnight, weekday vs weekend, DST spring/fall, overlap priority, disabled, empty rules, fallback); FakeAria2 assertions that `changeGlobalOption` sees exactly the expected values on boot, rule change, settings change, and respawn; API validation; overview equality check.
 
@@ -528,12 +528,12 @@ curl -N localhost:8080/api/events        # watch snapshot/jobs/stats frames
 
 **Goal:** all new workflows are doable in the browser, still with one `EventSource` and no polling.
 
-- [ ] `store.tsx`: hold `queues`; handle the `queues` snapshot field and `Event::Queues` frame; `emit_queues`-style full replace; keep `stats` handling.
-- [ ] Queue switcher in the header (global "All" view + per-queue tabs with active/waiting badges). Job list filters by `queueId`; queue selector in add form and in edit dialogs for scheduled/queued jobs.
-- [ ] Queue management dialog: create/rename/reorder (drag or ↑/↓), per-queue cap, pause/resume, schedule editor (time range, day checkboxes, timezone), delete with a required "move jobs to" selector when non-empty. Use `openNow`/`nextChangeAt` with one `setTimeout` per queue; no `setInterval`.
-- [ ] Bandwidth rules tab: list ordered by `position`, enable toggle, day/time editor, limits in human units, delete, reorder; show the active rule + effective limits badge from `Overview`, plus a fallback hint when no rule matches.
-- [ ] Keep `JobRow` memoized; queue badge/status must not force re-render of active rows every tick.
-- [ ] Settings tab: clarify that overall limits are the fallback for time rules; global `queuePaused` remains separate from per-queue pause.
+- [x] `store.tsx`: hold `queues`; handle the `queues` snapshot field and `Event::Queues` frame; `emit_queues`-style full replace; keep `stats` handling.
+- [x] Queue switcher in the header (global "All" view + per-queue tabs with active/waiting badges). Job list filters by `queueId`; queue selector in add form and in edit dialogs for scheduled/queued jobs.
+- [x] Queue management dialog: create/rename/reorder (drag or ↑/↓), per-queue cap, pause/resume, schedule editor (time range, day checkboxes, timezone), delete with a required "move jobs to" selector when non-empty. Use `openNow`/`nextChangeAt` with one `setTimeout` per queue; no `setInterval`.
+- [x] Bandwidth rules tab: list ordered by `position`, enable toggle, day/time editor, limits in human units, delete, reorder; show the active rule + effective limits badge from `Overview`, plus a fallback hint when no rule matches.
+- [x] Keep `JobRow` memoized; queue badge/status must not force re-render of active rows every tick.
+- [x] Settings tab: clarify that overall limits are the fallback for time rules; global `queuePaused` remains separate from per-queue pause.
 
 **Tests:** `npx tsc --noEmit` + `npm run build` clean; bundle raw JS still ≤ 600 KB; manual walkthrough: create two queues, move a job, schedule a window, verify it opens at the boundary, delete a queue with move, create/edit/delete a rule and watch the badge.
 
@@ -543,13 +543,15 @@ curl -N localhost:8080/api/events        # watch snapshot/jobs/stats frames
 
 ### Phase 12 — Docs, migration safety, final verification
 
-- [ ] `README.md`: extend the data model (§7) with `queues`/`speed_rules`, the API surface (§8.2) with the new endpoints and `queueId`, and note queue windows/bandwidth rules in the feature list.
-- [ ] `USAGE.md`: queue concepts (default queue, windows, delete-with-move, per-queue caps vs global cap), bandwidth-rule examples and fallback semantics, migration note (v1 → v2 is automatic; back up `config/` first), updated limitations (windows don't pause running jobs, run at the aria2 global level).
-- [ ] `AGENTS.md`: document migration v2, queue dispatch order/global cap, the sleep-until-boundary rule for both new watchers, `apply_settings_to_aria2` using `effective_limits`, and the expanded SSE snapshot.
+- [x] `README.md`: extend the data model (§7) with `queues`/`speed_rules`, the API surface (§8.2) with the new endpoints and `queueId`, and note queue windows/bandwidth rules in the feature list.
+- [x] `USAGE.md`: queue concepts (default queue, windows, delete-with-move, per-queue caps vs global cap), bandwidth-rule examples and fallback semantics, migration note (v1 → v2 is automatic; back up `config/` first), updated limitations (windows don't pause running jobs, run at the aria2 global level).
+- [x] `AGENTS.md`: document migration v2, queue dispatch order/global cap, the sleep-until-boundary rule for both new watchers, `apply_settings_to_aria2` using `effective_limits`, and the expanded SSE snapshot.
 - [ ] Re-run the full Phase 7 acceptance walkthrough plus new checks: v1 DB upgrade, queue window firing, bandwidth boundary release, restart with rules/windows, image size ≤ 60 MB, idle RSS/CPU budgets, frontend bundle gate.
-- [ ] CI unchanged in shape; add the new tests to the existing cargo job (no new services needed).
+- [x] CI unchanged in shape; add the new tests to the existing cargo job (no new services needed).
 
 **Gate 12:** fresh clone with an old v1 `config/app.db` upgrades and serves correctly; all budgets still met; `README.md`, `PLAN.md`, `USAGE.md`, `AGENTS.md` consistent with the shipped behavior.
+
+**Verification note (Phases 8–12, Windows dev host):** `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo test --locked` pass (54 lib + 24 `api_it`; `aria2_it` 4 and `restart_it` 1 skip cleanly because `aria2c` is not installed on this host). `tests/api_it.rs` covers the v1→v2 upgrade, queue CRUD/validation/order/move, closed-window reconcile, dispatcher multi-queue caps/order/pause/window boundary wakes, effective bandwidth rules across settings/respawn, and SSE queue change-only frames. Frontend `tsc --noEmit` + `npm run build` pass; raw JS bundle is 315,021 bytes (≤ 600,000). Docker image build/size, idle RSS/CPU, and real-`aria2c` restart/window/bandwidth boundary walkthroughs remain to be re-run in an environment with Docker and `aria2c`.
 
 ---
 

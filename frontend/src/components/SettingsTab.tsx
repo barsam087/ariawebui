@@ -151,11 +151,27 @@ export function SettingsTab() {
           </span>
         </span>
         <span>
-          Queue:{' '}
+          Global queue:{' '}
           <span className={state.overview.queuePaused ? 'font-semibold text-[#9c431a]' : 'font-semibold text-ink'}>
             {state.overview.queuePaused ? 'paused' : 'running'}
           </span>{' '}
-          {state.overview.queuePaused ? '(resume it from the header)' : ''}
+          {state.overview.queuePaused
+            ? '(resume it from the header; pausing one queue in Manage queues is separate)'
+            : '(pausing a single queue in Manage queues is separate)'}
+        </span>
+        <span>
+          Effective bandwidth limit: ↓{' '}
+          <span className="font-mono font-semibold text-ink tabular-nums">
+            {state.overview.effectiveDownloadLimit > 0
+              ? `${(state.overview.effectiveDownloadLimit / 1048576).toFixed(2)} MiB/s`
+              : 'unlimited'}
+          </span>{' '}
+          ↑{' '}
+          <span className="font-mono font-semibold text-ink tabular-nums">
+            {state.overview.effectiveUploadLimit > 0
+              ? `${(state.overview.effectiveUploadLimit / 1048576).toFixed(2)} MiB/s`
+              : 'unlimited'}
+          </span>
         </span>
       </div>
 
@@ -166,8 +182,10 @@ export function SettingsTab() {
               Max concurrent downloads
             </label>
             <p className="text-[13px] leading-5 text-muted">
-              How many jobs may download at once. Extra queued jobs wait in queue order for a free slot.
-              Paused jobs do not hold a slot.
+              Global cap on how many jobs may download at once across all queues. Individual queues
+              can set a lower cap in Manage queues; the lower of the two effective caps applies. Extra
+              queued jobs wait in queue and position order for a free slot. Paused jobs do not hold a
+              slot. Pausing the global queue is separate from pausing one queue.
             </p>
           </div>
           <div>
@@ -189,12 +207,12 @@ export function SettingsTab() {
         <div className="grid gap-x-8 gap-y-2 py-4 md:grid-cols-[minmax(0,1fr)_15rem] md:items-start">
           <div>
             <label className="mb-0.5 block text-sm font-semibold text-ink" htmlFor="set-dl-limit">
-              Max overall download limit
-            </label>
+              Download speed limit — fallback</label>
             <p className="text-[13px] leading-5 text-muted">
-              Total download speed across all jobs, in bytes per second. 0 means unlimited. Applied to
-              aria2 immediately (aria2's own max-concurrent-downloads stays at 64 so the UI owns
-              scheduling).
+              Fallback total download speed across all jobs, in bytes per second. 0 means unlimited.
+              Time-of-day bandwidth rules override this while a rule is active; otherwise this value is
+              applied to aria2 immediately. aria2's own max-concurrent-downloads stays at 64 so the UI
+              owns scheduling.
             </p>
           </div>
           <div>
@@ -218,10 +236,11 @@ export function SettingsTab() {
         <div className="grid gap-x-8 gap-y-2 py-4 md:grid-cols-[minmax(0,1fr)_15rem] md:items-start">
           <div>
             <label className="mb-0.5 block text-sm font-semibold text-ink" htmlFor="set-ul-limit">
-              Max overall upload limit
-            </label>
+              Upload speed limit — fallback</label>
             <p className="text-[13px] leading-5 text-muted">
-              Total upload speed for seeding and BT traffic, in bytes per second. 0 means unlimited.
+              Fallback total upload speed for seeding and BT traffic, in bytes per second. 0 means
+              unlimited. Bandwidth rules override this during their window; otherwise this value applies
+              immediately.
             </p>
           </div>
           <div>

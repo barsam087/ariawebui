@@ -1,5 +1,6 @@
-import { useRef, useState, type DragEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import { ApiError, api } from '../api';
+import { useApp } from '../store';
 import {
   epochToLocalInputValue,
   localInputValueToEpoch,
@@ -57,8 +58,19 @@ function shortLink(line: string): string {
   return line.length > 48 ? `${line.slice(0, 45)}…` : line;
 }
 
-export function AddDownloadForm() {
+export function AddDownloadForm({ defaultQueueId }: { defaultQueueId?: string }) {
   const push = useToast();
+  const { state } = useApp();
+  const queues = useMemo(
+    () => [...state.queues].sort((a, b) => a.position - b.position || a.id.localeCompare(b.id)),
+    [state.queues],
+  );
+  const fallbackQueueId = useMemo(() => {
+    if (defaultQueueId && queues.some((q) => q.id === defaultQueueId)) return defaultQueueId;
+    if (queues.some((q) => q.id === 'default')) return 'default';
+    return queues[0]?.id ?? 'default';
+  }, [defaultQueueId, queues]);
+  const [queueId, setQueueId] = useState(fallbackQueueId);
   const [mode, setMode] = useState<Mode>('links');
   const [text, setText] = useState('');
   const [file, setFile] = useState<File | null>(null);
@@ -70,6 +82,19 @@ export function AddDownloadForm() {
   const [repeat, setRepeat] = useState<'' | Repeat>('');
   const [submitting, setSubmitting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setQueueId((current) =>
+      queues.some((q) => q.id === current) ? current : fallbackQueueId,
+    );
+  }, [queues, fallbackQueueId]);
+
+  // When the header queue view changes, pre-select that queue in the add form.
+  useEffect(() => {
+    if (defaultQueueId && queues.some((q) => q.id === defaultQueueId)) {
+      setQueueId(defaultQueueId);
+    }
+  }, [defaultQueueId, queues]);
 
   const toggleStart = (checked: boolean) => {
     setStartEnabled(checked);
@@ -126,6 +151,7 @@ export function AddDownloadForm() {
         kind,
         uris: [line],
         ...(dirValue ? { dir: dirValue } : {}),
+        ...(queueId ? { queueId } : {}),
         ...(opts.options ? { options: opts.options } : {}),
         ...(sched.scheduledAt !== undefined
           ? { scheduledAt: sched.scheduledAt, timezone: sched.timezone }
@@ -181,6 +207,7 @@ export function AddDownloadForm() {
     form.append('file', file, file.name);
     const dirValue = dir.trim();
     if (dirValue) form.append('dir', dirValue);
+    if (queueId) form.append('queueId', queueId);
     if (opts.options) form.append('options', JSON.stringify(opts.options));
     if (sched.scheduledAt !== undefined) {
       form.append('scheduledAt', String(sched.scheduledAt));
@@ -303,6 +330,34 @@ export function AddDownloadForm() {
           </div>
 
           <div className="grid content-start gap-3">
+            <div>
+              <label className="label" htmlFor="add-queue">
+                Queue
+              </label>
+              <select
+                id="add-queue"
+                className="field text-[13px]"
+                value={queueId}
+                onChange={(e) => setQueueId(e.target.value)}
+                disabled={submitting}
+              >
+                {queues.length === 0 && <option value="default">Default</option>}
+                {queues.map((q) => (
+                  <option key={q.id} value={q.id}>
+                    {q.name}
+                    {q.paused
+                      ? ' (paused)'
+                      : !q.openNow
+                        ? ' (closed now)'
+                        : ''}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-[11px] leading-4 text-muted">
+                Jobs start when their queue is open and has a free slot.
+              </p>
+            </div>
+
             <div>
               <label className="label" htmlFor="add-dir">
                 Folder <span className="font-normal text-muted/80">(inside downloads)</span>

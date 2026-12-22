@@ -2,7 +2,9 @@ pub mod auth;
 pub mod events;
 pub mod jobs;
 pub mod queue;
+pub mod queues;
 pub mod settings;
+pub mod speed_rules;
 pub mod system;
 
 use crate::state::AppState;
@@ -33,6 +35,22 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/queue/order", put(queue::order))
         .route("/queue/pause", post(queue::pause))
         .route("/queue/resume", post(queue::resume))
+        .route("/queues", get(queues::list).post(queues::create))
+        .route("/queues/order", put(queues::order))
+        .route("/queues/{id}", patch(queues::patch).delete(queues::delete))
+        .route("/queues/{id}/pause", post(queues::pause))
+        .route("/queues/{id}/resume", post(queues::resume))
+        .route("/queues/{id}/order", put(queues::order_jobs))
+        .route(
+            "/speed-rules",
+            get(speed_rules::list).post(speed_rules::create),
+        )
+        .route("/speed-rules/order", put(speed_rules::order))
+        .route("/speed-rules/active", get(speed_rules::active))
+        .route(
+            "/speed-rules/{id}",
+            patch(speed_rules::patch).delete(speed_rules::delete),
+        )
         .route("/settings", get(settings::get).put(settings::update))
         .route("/events", get(events::events))
         .route("/auth/login", post(auth::login))

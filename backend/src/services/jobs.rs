@@ -226,6 +226,7 @@ pub struct NewJob {
     pub kind: Kind,
     pub uris: Option<Vec<String>>,
     pub dir: String,
+    pub queue_id: Option<String>,
     pub options: Map<String, Value>,
     pub scheduled_at: Option<i64>,
     pub repeat: Option<Repeat>,
@@ -243,11 +244,27 @@ pub fn create_job(state: &AppState, input: NewJob) -> Result<Job, AppError> {
         }
         _ => "UTC".to_string(),
     };
+    let queue_id = input
+        .queue_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default")
+        .to_string();
+    {
+        let db = lock_db(&state.db)?;
+        if db::get_queue(&db, &queue_id)?.is_none() {
+            return Err(AppError::BadRequest(format!(
+                "unknown queueId '{queue_id}'"
+            )));
+        }
+    }
     let now = now_epoch();
     let kind = input.kind;
 
     let mut job = Job::new_defaults(uuid::Uuid::new_v4().to_string(), kind, now);
     job.dir = input.dir;
+    job.queue_id = queue_id;
     job.options = input.options;
     job.timezone = timezone;
     job.updated_at = now;
@@ -337,7 +354,13 @@ pub fn create_job(state: &AppState, input: NewJob) -> Result<Job, AppError> {
 
     {
         let db = lock_db(&state.db)?;
-        job.position = db::next_position_append(&db)?;
+        if db::get_queue(&db, &job.queue_id)?.is_none() {
+            return Err(AppError::BadRequest(format!(
+                "unknown queueId '{}'",
+                job.queue_id
+            )));
+        }
+        job.position = db::next_position_append(&db, &job.queue_id)?;
         db::insert_job(&db, &job)?;
     }
 
@@ -349,9 +372,13 @@ pub fn create_job(state: &AppState, input: NewJob) -> Result<Job, AppError> {
     Ok(state.with_live(job))
 }
 
-pub fn list_jobs(state: &AppState, status: Option<&str>) -> Result<Vec<Job>, AppError> {
+pub fn list_jobs(
+    state: &AppState,
+    status: Option<&str>,
+    queue_id: Option<&str>,
+) -> Result<Vec<Job>, AppError> {
     let db = lock_db(&state.db)?;
-    let jobs = db::list_jobs(&db, status)?;
+    let jobs = db::list_jobs_filtered(&db, status, queue_id)?;
     drop(db);
     Ok(jobs.into_iter().map(|j| state.with_live(j)).collect())
 }
@@ -400,16 +427,24 @@ pub async fn resume_job(state: &Arc<AppState>, id: &str) -> Result<Job, AppError
     let now = now_epoch();
     // Serialize slot decisions with the dispatcher.
     let dispatch_guard = state.dispatch_lock.lock().await;
-    let (queue_paused, max_concurrent, active) = {
+    let can_start = {
         let db = lock_db(&state.db)?;
         let s = db::get_settings(&db)?;
-        let active = db::active_count(&db)?;
-        (s.queue_paused, s.max_concurrent, active)
+        let global_active = db::active_count(&db)?;
+        let q = db::get_queue(&db, &job.queue_id)?;
+        match q {
+            Some(q) => {
+                let queue_cap = q.max_concurrent.unwrap_or(s.max_concurrent);
+                let queue_active = db::active_in_queue(&db, &q.id)?;
+                !s.queue_paused
+                    && global_active < s.max_concurrent
+                    && queue_active < queue_cap
+                    && crate::services::queues::queue_open(&q, now)
+            }
+            None => false,
+        }
     };
-    if !queue_paused
-        && active < max_concurrent
-        && let Some(g) = gid.as_deref()
-    {
+    if can_start && let Some(g) = gid.as_deref() {
         match state.aria2.unpause(g).await {
             Ok(()) => {
                 let updated = {
@@ -528,7 +563,8 @@ pub fn retry_job(state: &AppState, id: &str) -> Result<Job, AppError> {
         j.seeder = false;
         j.scheduled_at = None;
         j.repeat = None;
-        j.position = db::next_position_append(&db)?;
+        let pos = db::next_position_append(&db, &j.queue_id)?;
+        j.position = pos;
         j.updated_at = now;
         db::update_job(&db, &j)?;
         j
@@ -550,7 +586,8 @@ pub fn start_now(state: &AppState, id: &str) -> Result<Job, AppError> {
         j.status = Status::Queued;
         j.scheduled_at = None;
         j.repeat = None;
-        j.position = db::next_position_prepend(&db)?;
+        let pos = db::next_position_prepend(&db, &j.queue_id)?;
+        j.position = pos;
         j.updated_at = now;
         db::update_job(&db, &j)?;
         j
@@ -569,6 +606,7 @@ pub struct JobPatch {
     pub timezone: Option<String>,
     pub dir: Option<String>,
     pub options: Option<Map<String, Value>>,
+    pub queue_id: Option<String>,
 }
 
 pub fn patch_job(state: &AppState, id: &str, patch: JobPatch) -> Result<Job, AppError> {
@@ -593,6 +631,20 @@ pub fn patch_job(state: &AppState, id: &str, patch: JobPatch) -> Result<Job, App
         if let Some(tz) = &patch.timezone {
             validate_timezone(tz)?;
             j.timezone = tz.clone();
+        }
+        if let Some(qid) = &patch.queue_id {
+            let qid = qid.trim();
+            if qid.is_empty() {
+                return Err(AppError::BadRequest("queueId must not be empty".into()));
+            }
+            if db::get_queue(&db, qid)?.is_none() {
+                return Err(AppError::BadRequest(format!("unknown queueId '{qid}'")));
+            }
+            if j.queue_id != qid {
+                let pos = db::next_position_append(&db, qid)?;
+                j.queue_id = qid.to_string();
+                j.position = pos;
+            }
         }
         let mut scheduled = j.scheduled_at;
         let mut repeat = j.repeat;
@@ -728,6 +780,7 @@ pub async fn update_settings(
         db::put_settings(&db, &settings)?;
     }
     apply_settings_to_aria2(state, &settings).await;
+    state.notify_bandwidth();
     state.emit_overview();
     state.notify_dispatch();
     Ok(settings)
@@ -744,14 +797,25 @@ pub struct SettingsPatch {
 }
 
 pub async fn apply_settings_to_aria2(state: &AppState, settings: &Settings) {
+    // Overall limits come from the active time-of-day rule (falling back to settings),
+    // so a respawn or a settings edit never restores a limit the current window forbids.
+    let effective = match lock_db(&state.db) {
+        Ok(db) => match db::list_speed_rules(&db) {
+            Ok(rules) => {
+                crate::services::bandwidth::effective_limits(now_epoch(), &rules, settings)
+            }
+            Err(_) => crate::services::bandwidth::effective_limits(now_epoch(), &[], settings),
+        },
+        Err(_) => crate::services::bandwidth::effective_limits(now_epoch(), &[], settings),
+    };
     let mut opts = Map::new();
     opts.insert(
         "max-overall-download-limit".into(),
-        Value::String(settings.max_overall_download_limit.to_string()),
+        Value::String(effective.download_limit.to_string()),
     );
     opts.insert(
         "max-overall-upload-limit".into(),
-        Value::String(settings.max_overall_upload_limit.to_string()),
+        Value::String(effective.upload_limit.to_string()),
     );
     opts.insert(
         "seed-time".into(),
@@ -761,8 +825,13 @@ pub async fn apply_settings_to_aria2(state: &AppState, settings: &Settings) {
         "max-concurrent-downloads".into(),
         Value::String("64".into()),
     );
-    if let Err(e) = state.aria2.change_global_option(&opts).await {
-        tracing::warn!("failed to apply settings to aria2: {e}");
+    match state.aria2.change_global_option(&opts).await {
+        Ok(()) => {
+            if let Ok(mut last) = state.last_limits.lock() {
+                *last = Some(effective);
+            }
+        }
+        Err(e) => tracing::warn!("failed to apply settings to aria2: {e}"),
     }
 }
 

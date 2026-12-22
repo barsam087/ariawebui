@@ -14,13 +14,16 @@ import {
   localTimeZone,
   toLocalString,
 } from '../format';
-import type { Job, Repeat, Status } from '../types';
+import type { Job, Queue, Repeat, Status } from '../types';
 import { useToast } from './Toasts';
 
 export interface JobRowProps {
   job: Job;
   /** Current UTC epoch seconds; only used to tick the countdown of scheduled jobs. */
   now: number;
+  /** Stable queue list (only changes on queue SSE frames, not on progress ticks). */
+  queues?: Queue[];
+  queueName?: string;
   canMoveUp?: boolean;
   canMoveDown?: boolean;
   onMoveUp?: () => void;
@@ -72,6 +75,8 @@ function barTone(status: Status): string {
 function JobRowImpl({
   job,
   now,
+  queues,
+  queueName,
   canMoveUp,
   canMoveDown,
   onMoveUp,
@@ -85,6 +90,9 @@ function JobRowImpl({
   const [deleteFiles, setDeleteFiles] = useState(false);
   const [editAt, setEditAt] = useState('');
   const [editRepeat, setEditRepeat] = useState<'' | Repeat>('');
+  const [editQueueId, setEditQueueId] = useState(job.queueId);
+  const [moving, setMoving] = useState(false);
+  const [moveQueueId, setMoveQueueId] = useState(job.queueId);
 
   const runAction = async (key: string, fn: () => Promise<boolean>) => {
     if (pending) return;
@@ -126,8 +134,10 @@ function JobRowImpl({
   const openEditor = () => {
     setEditAt(job.scheduledAt ? epochToLocalInputValue(job.scheduledAt) : '');
     setEditRepeat(job.repeat ?? '');
+    setEditQueueId(job.queueId);
     setEditing(true);
     setConfirmDelete(false);
+    setMoving(false);
   };
 
   const saveSchedule = async () => {
@@ -141,16 +151,35 @@ function JobRowImpl({
       push('A repeating job needs a start time in the future.', 'error');
       return;
     }
-    const ok = await actions.run('Update schedule failed', () =>
-      api.patchJob(job.id, {
-        scheduledAt: epoch,
-        repeat: editRepeat === '' ? null : editRepeat,
-        timezone: localTimeZone(),
-      }),
-    );
+    const patch: Record<string, unknown> = {
+      scheduledAt: epoch,
+      repeat: editRepeat === '' ? null : editRepeat,
+      timezone: localTimeZone(),
+    };
+    if (editQueueId && editQueueId !== job.queueId) patch.queueId = editQueueId;
+    const ok = await actions.run('Update schedule failed', () => api.patchJob(job.id, patch));
     if (ok) {
       push(epoch <= nowSec ? 'Start time is in the past — job queued now.' : 'Schedule updated.', 'success');
       setEditing(false);
+    }
+  };
+
+  const saveMove = async () => {
+    if (pending) return;
+    if (!moveQueueId || moveQueueId === job.queueId) {
+      setMoving(false);
+      return;
+    }
+    setPending('move');
+    try {
+      await api.patchJob(job.id, { queueId: moveQueueId });
+      push('Job moved to another queue.', 'success');
+      setMoving(false);
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : 'Network error';
+      push(`Move failed: ${message}`, 'error');
+    } finally {
+      setPending(null);
     }
   };
 
@@ -179,6 +208,14 @@ function JobRowImpl({
             {KIND_LABEL[job.kind]}
           </span>
           <span className={`badge ${STATUS_BADGE[status]}`}>{STATUS_LABEL[status]}</span>
+          {queueName && (
+            <span
+              className="badge border-line-strong bg-paper text-muted"
+              title="Queue"
+            >
+              {queueName}
+            </span>
+          )}
           <h3
             className={`min-w-0 truncate text-[15px] leading-6 font-semibold text-ink ${
               status === 'canceled' ? 'text-muted line-through decoration-line-strong' : ''
@@ -350,6 +387,19 @@ function JobRowImpl({
             >
               {busy('start') ? 'Starting…' : 'Start now'}
             </button>
+            {queues && queues.length > 1 && (
+              <button
+                type="button"
+                className={`btn btn-sm ${moving ? 'border-ink bg-mist' : ''}`}
+                disabled={anyPending}
+                onClick={() => {
+                  setMoving((v) => !v);
+                  setMoveQueueId(job.queueId);
+                }}
+              >
+                Move
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-sm btn-danger"
@@ -417,6 +467,48 @@ function JobRowImpl({
         )}
       </div>
 
+      {moving && status === 'queued' && queues && (
+        <div className="mt-3 flex flex-wrap items-end gap-2 rounded-[3px] border border-line-strong bg-paper px-3.5 py-3 md:col-span-2">
+          <div>
+            <label className="label" htmlFor={`move-queue-${job.id}`}>
+              Move to queue
+            </label>
+            <select
+              id={`move-queue-${job.id}`}
+              className="field text-[13px]"
+              value={moveQueueId}
+              onChange={(e) => setMoveQueueId(e.target.value)}
+              disabled={anyPending}
+            >
+              {queues.map((q) => (
+                <option key={q.id} value={q.id}>
+                  {q.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={anyPending}
+            onClick={() => void saveMove()}
+          >
+            {busy('move') ? 'Moving…' : 'Move'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            disabled={anyPending}
+            onClick={() => setMoving(false)}
+          >
+            Cancel
+          </button>
+          <p className="w-full text-[11px] leading-4 text-muted">
+            The job is appended to the end of the target queue.
+          </p>
+        </div>
+      )}
+
       {confirmDelete && (
         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-[3px] border border-berry/25 bg-berry/5 px-3 py-2 text-[13px] md:col-span-2">
           <span className="font-semibold text-ink">Delete this job?</span>
@@ -452,7 +544,7 @@ function JobRowImpl({
 
       {editing && status === 'scheduled' && (
         <div className="mt-3 rounded-[3px] border border-line-strong bg-paper px-3.5 py-3 md:col-span-2">
-          <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_11rem_auto] sm:items-end">
+          <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_11rem_minmax(0,11rem)_auto] sm:items-end">
             <div>
               <label className="label" htmlFor={`edit-at-${job.id}`}>
                 Start time (local)
@@ -480,6 +572,25 @@ function JobRowImpl({
                 <option value="weekly">Weekly</option>
               </select>
             </div>
+            {queues && queues.length > 0 && (
+              <div>
+                <label className="label" htmlFor={`edit-queue-${job.id}`}>
+                  Queue
+                </label>
+                <select
+                  id={`edit-queue-${job.id}`}
+                  className="field"
+                  value={editQueueId}
+                  onChange={(e) => setEditQueueId(e.target.value)}
+                >
+                  {queues.map((q) => (
+                    <option key={q.id} value={q.id}>
+                      {q.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div className="flex items-center gap-1.5 sm:pb-px">
               <button
                 type="button"
@@ -516,6 +627,9 @@ function JobRowImpl({
  */
 export const JobRow = memo(JobRowImpl, (prev, next) => {
   if (prev.canMoveUp !== next.canMoveUp || prev.canMoveDown !== next.canMoveDown) {
+    return false;
+  }
+  if (prev.queueName !== next.queueName || prev.queues !== next.queues) {
     return false;
   }
   if (prev.job !== next.job && JSON.stringify(prev.job) !== JSON.stringify(next.job)) {
