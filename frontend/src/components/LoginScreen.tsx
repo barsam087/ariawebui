@@ -1,23 +1,7 @@
 import { useState, type FormEvent } from 'react';
+import { ArrowDownUp, LoaderCircle, Lock, TriangleAlert } from 'lucide-react';
 import { ApiError, api } from '../api';
 import { useApp } from '../store';
-
-function ArrowMark() {
-  return (
-    <svg viewBox="0 0 32 32" aria-hidden="true" className="h-11 w-11 shrink-0">
-      <rect width="32" height="32" rx="5" fill="#213847" />
-      <path
-        d="M7 11h13l-3.2-3.2M20 11l-3.2 3.2M25 21H12l3.2 3.2M12 21l3.2-3.2"
-        stroke="#f6f8fa"
-        strokeWidth="2.2"
-        fill="none"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <circle cx="23" cy="11" r="2.7" fill="#e5672a" />
-    </svg>
-  );
-}
 
 export function LoginScreen() {
   const { markLoggedIn } = useApp();
@@ -54,55 +38,60 @@ export function LoginScreen() {
   return (
     <div className="flex min-h-screen items-center justify-center px-4 py-10">
       <div className="sheet-in w-full max-w-sm">
-        <div className="flex items-center gap-3 rounded-t-[5px] border border-ink bg-ink px-5 py-4 text-paper">
-          <ArrowMark />
-          <div>
-            <h1 className="font-display text-[26px] leading-none font-bold tracking-[-0.01em]">
-              AriaWebUI
-            </h1>
-            <p className="mt-1.5 text-[13px] leading-4 text-paper/65">
-              Queue, schedule and watch your downloads.
-            </p>
-          </div>
+        <div className="mb-6 flex flex-col items-center text-center">
+          <span className="grid h-12 w-12 place-items-center rounded-2xl bg-gradient-to-br from-cobalt via-cyan-300 to-emerald-300 text-[#04141a] shadow-[0_12px_36px_-10px_rgba(34,211,238,0.8)]">
+            <ArrowDownUp className="h-6 w-6" strokeWidth={2.6} aria-hidden="true" />
+          </span>
+          <h1 className="mt-4 font-display text-2xl font-bold tracking-tight text-ink">AriaWebUI</h1>
+          <p className="mt-1 text-[13px] leading-5 text-muted">Sign in to your download console.</p>
         </div>
+
         <form
           onSubmit={submit}
           noValidate
-          className="rounded-b-[5px] border border-t-0 border-line bg-sheet px-5 py-6"
+          className="rounded-2xl border border-line bg-sheet px-5 py-6 shadow-[0_30px_80px_-30px_rgba(0,0,0,0.9)] sm:px-6"
         >
           <label className="label" htmlFor="login-password">
             Password
           </label>
-          <input
-            id="login-password"
-            type="password"
-            className="field"
-            autoComplete="current-password"
-            autoFocus
-            value={password}
-            onChange={(e) => {
-              setPassword(e.target.value);
-              if (error) setError(null);
-            }}
-            disabled={submitting}
-            aria-invalid={error ? true : undefined}
-            aria-describedby={error ? 'login-error' : undefined}
-          />
+          <div className="relative">
+            <Lock
+              className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted"
+              aria-hidden="true"
+            />
+            <input
+              id="login-password"
+              type="password"
+              className="field pl-9"
+              autoComplete="current-password"
+              autoFocus
+              value={password}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (error) setError(null);
+              }}
+              disabled={submitting}
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? 'login-error' : undefined}
+            />
+          </div>
           {error && (
             <p
               id="login-error"
               role="alert"
-              className="mt-3 rounded-[3px] border border-berry/30 bg-berry/5 px-3 py-2 text-[13px] leading-5 text-berry"
+              className="mt-3 flex items-start gap-2 rounded-lg border border-berry/30 bg-berry/[0.07] px-3 py-2 text-[13px] leading-5 text-berry"
             >
-              {error}
+              <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{error}</span>
             </p>
           )}
           <button type="submit" className="btn btn-primary mt-4 w-full py-2" disabled={submitting}>
+            {submitting && <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />}
             {submitting ? 'Signing in…' : 'Sign in'}
           </button>
-          <p className="mt-3 text-xs leading-5 text-muted">
-            This instance is protected by <code className="font-mono text-[11px]">APP_PASSWORD</code>.
-            Sessions are kept in memory and reset when the container restarts.
+          <p className="mt-4 text-center text-[11px] leading-5 text-muted">
+            Protected by <code className="font-mono text-[10px] text-ink-2">APP_PASSWORD</code>. Sessions
+            reset when the container restarts.
           </p>
         </form>
       </div>

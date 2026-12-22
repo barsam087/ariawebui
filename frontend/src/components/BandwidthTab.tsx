@@ -368,7 +368,7 @@ export function BandwidthTab() {
                           {rule.name}
                         </span>
                         {isActive && rule.enabled && (
-                          <span className="badge border-cobalt bg-cobalt text-white">active now</span>
+                          <span className="badge border-cobalt bg-cobalt text-[#04141a]">active now</span>
                         )}
                         {!rule.enabled && (
                           <span className="badge border-line-strong bg-mist text-muted">disabled</span>

@@ -425,14 +425,15 @@ Re-apply effective settings (including the active speed rule) on boot and after 
 
 ## 9. Frontend design
 
-SPA, one main screen with tabs + an add panel. Keep it genuinely simple; this is a homelab tool.
+SPA: a dark download console with a left sidebar and one main downloads table. Keep it genuinely simple; this is a homelab tool. Icons come from `lucide-react` and styles from Tailwind v4 compiled into the bundle — nothing is fetched from a CDN, so the UI works fully air-gapped.
 
-- **Layout:** header (global speeds, active count, effective limits, queue view switcher with per-queue badges + "Manage queues", global queue pause toggle, settings), "Add download" box (paste URLs/magnets, one per line; attach `.torrent`/`.metalink`; queue selector, folder, speed limit, start time + repeat), tabs:
-  - **Active** — downloading/paused jobs: name, queue badge, progress bar, done/total, speed, ETA, connections, pause/resume/cancel.
-  - **Queue / Scheduled** — queued jobs (reorder up/down inside the selected queue, move queue, start-now, cancel) and upcoming scheduled jobs (countdown, edit schedule/queue, start-now).
-  - **History** — completed/failed/canceled: status, size, duration, error text, retry / delete.
-  - **Bandwidth** — time-of-day speed rules (create/edit/reorder/delete, enable toggles), active rule + effective limits badge, fallback hint when no rule matches.
-  - **Settings** — the settings table above; save applies live; clarifies overall limits are the speed-rule fallback.
+- **Sidebar (left, full height; off-canvas drawer below `xl`):** AriaWebUI logo, live download/upload speeds and connection state, the queue list in dispatch order with per-queue counts and a `+` ("Manage queues") button, and Settings / Logout at the bottom. Clicking a queue selects it as the *active queue*. A queue shows a spinner when it is running (`!paused && openNow`), a pause glyph when paused, and a clock when outside its window.
+- **Top bar:** active queue name and status pill, a **Start queue / Stop queue** button for the active queue (pause/resume that queue), and **Add download**. Global queue-paused and disconnected banners appear above the table.
+- **Downloads table (active queue only):** columns `Type | Filename | Progress | Source | Download speed | Upload speed | Queue | Actions`. Type distinguishes Magnet, Direct, Torrent and Metalink; Filename shows status and a details toggle; Progress shows a bar + percentage; Source shows the magnet/server link; Queue shows the owning queue; Actions are Start (resume paused, start-now queued/scheduled, retry failed/canceled), Stop (pause downloading, cancel queued/scheduled), Delete (inline confirmation with optional "also delete files") and the details toggle.
+  - Column order is user-changeable: drag table headers, or use the left/right buttons in the **Columns** popover. Order is stored in the `awui_columns` cookie for that browser.
+  - The expandable details row under each job preserves the advanced controls: full source links, folder, done/total, ETA, connections, errors, scheduled countdown + inline schedule/timezone/repeat edit, queued reorder ↑/↓ within the selected queue, move to another queue.
+- **Add download dialog:** paste URLs/magnets one per line or upload `.torrent`/`.metalink`; queue (pre-selected to the active queue), folder, speed limit, start time + repeat.
+- **Settings dialog:** **General** (the settings table above; save applies live; clarifies overall limits are the speed-rule fallback) and **Bandwidth rules** (time-of-day speed rules: create/edit/reorder/delete, enable toggles, active rule + effective limits, fallback hint).
 - **Queue management dialog:** create/rename/reorder queues, per-queue cap, pause/resume, window editor (times, day checkboxes, IANA timezone), delete with required "move jobs to" selector when non-empty. `openNow`/`nextChangeAt` are refreshed with one `setTimeout` per queue, never an interval.
 - **State:** fetch initial `/api/jobs` + `/api/overview` + `/api/queues`; subscribe to `EventSource('/api/events')` (`snapshot` sets jobs/overview/queues, `jobs` merges, `queues` replaces the queue list, `stats` updates overview, `resync`/reconnect refetches snapshot). On `401` show login screen. No polling timer.
 - **Formats:** bytes → human units, speed → `/s`, durations, local timezone for schedules with an explicit hint ("starts 21 Dec, 14:00 local"). Send `timezone` on schedule create/edit.

@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { Check, Info, TriangleAlert, X } from 'lucide-react';
 
 export type ToastKind = 'success' | 'error' | 'info';
 
@@ -54,16 +55,16 @@ export function useToast(): PushToast {
 }
 
 const STYLES: Record<ToastKind, string> = {
-  success: 'border-go/45 bg-[#f1faf7] text-go',
-  error: 'border-berry/45 bg-[#fdf3f2] text-berry',
-  info: 'border-line-strong bg-sheet text-ink',
+  success: 'border-go/35 bg-[#0d1d19] text-go',
+  error: 'border-berry/35 bg-[#211017] text-berry',
+  info: 'border-line-strong bg-[#111b26] text-ink',
 };
 
-const GLYPH: Record<ToastKind, string> = {
-  success: '✓',
-  error: '!',
-  info: 'i',
-};
+function ToastIcon({ kind }: { kind: ToastKind }) {
+  if (kind === 'success') return <Check className="h-4 w-4 shrink-0" aria-hidden="true" />;
+  if (kind === 'error') return <TriangleAlert className="h-4 w-4 shrink-0" aria-hidden="true" />;
+  return <Info className="h-4 w-4 shrink-0 text-cobalt" aria-hidden="true" />;
+}
 
 function ToastViewport({
   toasts,
@@ -76,28 +77,25 @@ function ToastViewport({
     <div
       aria-live="polite"
       aria-atomic="false"
-      className="pointer-events-none fixed right-3 bottom-3 z-50 flex w-[min(24rem,calc(100vw-1.5rem))] flex-col gap-2"
+      className="pointer-events-none fixed right-3 bottom-3 z-[70] flex w-[min(24rem,calc(100vw-1.5rem))] flex-col gap-2"
     >
       {toasts.map((t) => (
         <div
           key={t.id}
           role={t.kind === 'error' ? 'alert' : 'status'}
-          className={`sheet-in pointer-events-auto flex items-start gap-2.5 rounded-[4px] border px-3 py-2.5 text-[13px] leading-5 shadow-[0_8px_24px_-12px_rgba(20,34,45,0.45)] ${STYLES[t.kind]}`}
+          className={`sheet-in pointer-events-auto flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-[13px] leading-5 shadow-[0_18px_50px_-12px_rgba(0,0,0,0.85)] ${STYLES[t.kind]}`}
         >
-          <span
-            aria-hidden="true"
-            className="mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-full border border-current text-[10px] leading-none font-bold"
-          >
-            {GLYPH[t.kind]}
+          <span className="mt-0.5">
+            <ToastIcon kind={t.kind} />
           </span>
           <span className="min-w-0 flex-1 break-words">{t.message}</span>
           <button
             type="button"
             onClick={() => onDismiss(t.id)}
             aria-label="Dismiss notification"
-            className="ml-1 shrink-0 cursor-pointer rounded-[2px] px-1 text-base leading-4 opacity-60 hover:opacity-100 focus-visible:outline-2 focus-visible:outline-current"
+            className="ml-1 shrink-0 cursor-pointer rounded-md p-0.5 opacity-60 hover:opacity-100 focus-visible:outline-2 focus-visible:outline-current"
           >
-            ×
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
       ))}

@@ -152,12 +152,12 @@ export function SettingsTab() {
         </span>
         <span>
           Global queue:{' '}
-          <span className={state.overview.queuePaused ? 'font-semibold text-[#9c431a]' : 'font-semibold text-ink'}>
+          <span className={state.overview.queuePaused ? 'font-semibold text-signal' : 'font-semibold text-ink'}>
             {state.overview.queuePaused ? 'paused' : 'running'}
           </span>{' '}
           {state.overview.queuePaused
-            ? '(resume it from the header; pausing one queue in Manage queues is separate)'
-            : '(pausing a single queue in Manage queues is separate)'}
+            ? '(use “Resume all” in the main banner; pausing one queue from the sidebar is separate)'
+            : '(pausing a single queue from the sidebar is separate)'}
         </span>
         <span>
           Effective bandwidth limit: ↓{' '}
@@ -183,7 +183,7 @@ export function SettingsTab() {
             </label>
             <p className="text-[13px] leading-5 text-muted">
               Global cap on how many jobs may download at once across all queues. Individual queues
-              can set a lower cap in Manage queues; the lower of the two effective caps applies. Extra
+              can set a lower cap in the queue manager (+ in the sidebar); the lower of the two effective caps applies. Extra
               queued jobs wait in queue and position order for a free slot. Paused jobs do not hold a
               slot. Pausing the global queue is separate from pausing one queue.
             </p>
@@ -293,7 +293,7 @@ export function SettingsTab() {
           Saved to SQLite and re-applied to aria2 on startup and after every restart.
         </p>
         <div className="flex items-center gap-2">
-          {dirty && <span className="text-xs font-medium text-[#9c431a]">Unsaved changes</span>}
+          {dirty && <span className="text-xs font-medium text-signal">Unsaved changes</span>}
           <button
             type="button"
             className="btn"

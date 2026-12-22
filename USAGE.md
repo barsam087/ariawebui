@@ -69,7 +69,7 @@ compose service.
 | `TZ` | `UTC` | Container timezone for logs. Scheduling itself is timezone-safe: the browser sends the job's IANA timezone with every schedule, so DST and travel are handled without changing this. |
 | `RUST_LOG` | `info` | Log filter for the app (`tracing`). Use `RUST_LOG=debug` only for troubleshooting; secrets and passwords are never logged. |
 
-Runtime settings (**Settings** tab, or `GET/PUT /api/settings`):
+Runtime settings (**Settings** dialog in the sidebar, or `GET/PUT /api/settings`):
 
 | Setting | Default | Notes |
 |---------|---------|-------|
@@ -77,7 +77,7 @@ Runtime settings (**Settings** tab, or `GET/PUT /api/settings`):
 | Max overall download limit | `0` | Bytes/sec, `0` = unlimited. Applied live as aria2 `max-overall-download-limit`. |
 | Max overall upload limit | `0` | Bytes/sec, `0` = unlimited. |
 | Seed time | `0` | Minutes. `0` means stop seeding once a torrent finishes. |
-| Queue paused | `false` | Global pause; running downloads finish, nothing new starts. Also toggleable from the header. |
+| Queue paused | `false` | Global pause; running downloads finish, nothing new starts. Also toggleable from Settings; resume from the main banner. |
 
 Settings are stored in SQLite, survive restarts, and are pushed to aria2 on boot
 and after every aria2 respawn.
@@ -146,33 +146,46 @@ enable-dht=true
 
 ## 5. Using the UI
 
-- **Add download** (top box): paste one or more HTTP/HTTPS/FTP URLs or a
-  `magnet:` link per line, or upload a `.torrent` / `.metalink` file. Optional:
-  queue, subdirectory under `/downloads`, per-job speed limit (KB/s), option JSON,
-  schedule time, and repeat rule. The chosen subdirectory is validated and always
-  stays inside `/downloads`.
-- **Header**: live speeds, active/waiting/stopped counts, effective global
-  bandwidth limits, a **Queue view** switcher (All plus one tab per queue with
-  active/waiting badges), **Manage queues**, global queue pause toggle,
-  connection indicator, and sign out when a password is set. Picking one queue
-  filters every job list to that queue and pre-selects it in the add form.
-- **Active tab**: downloading and paused jobs with live progress, speed, ETA,
-  connections, queue badge, and Pause / Resume / Cancel actions.
-- **Queue tab**: queued jobs (reorder with ↑/↓ inside the selected queue, start
-  now, move to another queue, cancel) and scheduled jobs (countdown and inline
-  edit for time, repeat, and queue). Reordering is persisted immediately; in the
-  "All" view pick a single queue in the header to reorder.
-- **History tab**: completed, failed, and canceled jobs with queue badges.
-  Failures show aria2's `errorCode` / `errorMessage`; Retry re-submits from the
-  saved source.
-- **Bandwidth tab**: ordered list of time-of-day speed rules (create, edit,
-  enable/disable, reorder, delete) with the active rule and current effective
-  download/upload limits from the live overview, plus a hint that Settings
-  limits are the fallback when no rule matches.
-- **Settings tab**: concurrency, fallback overall speed limits, seeding time,
-  and global queue pause. Overall speed limits are labelled as the fallback for
-  bandwidth rules; pausing one queue in **Manage queues** is separate from the
-  global queue pause in the header.
+- **Sidebar**: the AriaWebUI logo, live download/upload speeds and connection
+  state, the queue list in dispatch order with per-queue activity counts, a `+`
+  button to open the queue manager, and **Settings** / **Logout** at the bottom.
+  Clicking a queue makes it the *active queue*; the table shows only that
+  queue's downloads and the add form pre-selects it. A running queue
+  (`not paused` and inside its window) shows a spinner, a paused queue a pause
+  glyph, and a queue outside its window a clock. On narrow screens the sidebar
+  opens from the menu button.
+- **Top bar**: active queue name and status, **Start queue / Stop queue** to
+  pause or resume the active queue, and **Add download**. A banner offers
+  **Resume all** when the global queue pause is on and warns when live updates
+  disconnect.
+- **Downloads table**: columns Type, Filename, Progress, Source, Download
+  speed, Upload speed, Queue and Actions. Type distinguishes Magnet, Direct,
+  Torrent and Metalink. **Start** resumes paused jobs, starts queued/scheduled
+  jobs now, and retries failed/canceled jobs; **Stop** pauses downloading jobs
+  and cancels queued/scheduled ones; **Delete** asks for confirmation and can
+  also remove files from disk. The chevron expands a details row with full
+  source links, folder, done/total, ETA, connections, error text, schedule
+  countdown + inline edit, queued reorder ↑/↓ inside the queue, and move to
+  another queue.
+- **Reordering columns**: drag a column header onto another header, or open
+  **Columns** and use the left/right buttons (touch/keyboard friendly). Use
+  **Reset** to restore the default order. The order is saved in the
+  `awui_columns` cookie for that browser.
+- **Add download**: paste one or more HTTP/HTTPS/FTP URLs or a `magnet:` link
+  per line, or upload a `.torrent` / `.metalink` file. Optional: queue,
+  subdirectory under `/downloads`, per-job speed limit (KB/s), option JSON,
+  schedule time, and repeat rule. The chosen subdirectory is validated and
+  always stays inside `/downloads`.
+- **Settings** (sidebar): **General** covers concurrency, fallback overall
+  speed limits, seeding time, and global queue pause; **Bandwidth rules** is the
+  ordered list of time-of-day speed rules (create, edit, enable/disable,
+  reorder, delete) with the active rule and current effective download/upload
+  limits, plus a hint that Settings limits are the fallback when no rule
+  matches. Overall speed limits are labelled as the fallback for bandwidth
+  rules; pausing one queue from the sidebar is separate from the global queue
+  pause.
+- **Failures** show aria2's `errorCode` / `errorMessage` in the expanded
+  details row; Retry re-submits from the saved source.
 - **Live updates**: one Server-Sent Events stream (`/api/events`). If it drops,
   the app reconnects and re-syncs automatically; there is no polling timer in the
   browser. The only timers are the visible scheduled-job countdown and one
@@ -182,14 +195,15 @@ enable-dht=true
 
 - Every job belongs to a queue; the built-in **Default** queue (id `default`)
   always exists, can be renamed, and cannot be deleted. Create additional queues
-  in **Manage queues** (header).
-- Queues are dispatched top to bottom in the order shown in **Manage queues**
+  with the `+` button in the sidebar (or **Manage queues**).
+- Queues are dispatched top to bottom in the order shown in the queue dialog
   (↑/↓). Each queue can set a **concurrent limit**; **Use global** inherits the
   Settings `maxConcurrent`. The lower per-queue cap applies, and the global cap
   always wins across all queues.
-- **Pause/Resume** on a queue stops new starts in that queue only; downloads
-  already running continue. A paused queue's queued jobs stay put. The global
-  queue pause in the header halts new starts in every queue.
+- **Pause/Resume** on a queue (or the **Start queue / Stop queue** button in the
+  top bar) stops new starts in that queue only; downloads already running
+  continue. A paused queue's queued jobs stay put. The global queue pause halts
+  new starts in every queue; use **Resume all** on the banner to clear it.
 - A queue can have a recurring **open window**: start/end times (exclusive end;
   the range may cross midnight, e.g. `22:00`–`02:00`), day checkboxes, and an
   IANA timezone. Day lists apply to the start day for windows that cross
@@ -231,8 +245,8 @@ enable-dht=true
 - **Repeat** (daily/weekly) requires a future scheduled time and a valid IANA
   timezone (the browser sends its own). Repeats fire at the same local wall-clock
   time, including across DST changes, at most once per missed slot.
-- Editing a scheduled job keeps it editable via the Queue tab; **Start now**
-  bypasses the schedule.
+- Editing a scheduled job keeps it editable via the details row (chevron in the
+  Filename cell); **Start now** (the Start action) bypasses the schedule.
 - Job `dir` values are subdirectories under `/downloads` (absolute paths,
   `..`, and drive/UNC prefixes are rejected). `options.out` must be a plain file
   name.
@@ -347,7 +361,7 @@ curl -i -b cookies.txt -X POST -H 'Content-Type: application/json' \
 | 401 on every request after restart | With `APP_PASSWORD` set, sessions are in-memory: simply log in again. |
 | A scheduled job did not start at the exact second | It becomes `queued` on time, but downloads start only when its queue is open (not paused and inside any schedule window), the queue cap and global concurrency have a free slot, and the global queue is not paused. |
 | Torrent shows no peers | Outbound peer traffic works without extra config; uncomment the BT port lines in `docker-compose.yml` for inbound peers and set `listen-port`/`dht-listen-port` in `/config/aria2.conf`. |
-| Failed download | History shows aria2's `errorCode` and `errorMessage`; fix the source (e.g. 404/dead URL) and press **Retry**. |
+| Failed download | Expand the row for aria2's `errorCode` and `errorMessage`; fix the source (e.g. 404/dead URL) and press **Start** (Retry). |
 | Forgot password | Edit `APP_PASSWORD` in `docker-compose.yml` (or unset it) and `docker compose up -d`. |
 | Need to start over | `docker compose down`, delete `./config` (and optionally `./downloads`), `docker compose up -d`. |
 

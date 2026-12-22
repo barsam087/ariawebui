@@ -85,7 +85,7 @@ export function ScheduleFields({ idPrefix, value, onChange, disabled }: Schedule
                 key={day}
                 className={`inline-flex cursor-pointer items-center gap-1.5 rounded-[3px] border px-2 py-1 text-xs font-semibold transition-colors ${
                   active
-                    ? 'border-cobalt bg-cobalt text-white'
+                    ? 'border-cobalt bg-cobalt text-[#04141a]'
                     : 'border-line-strong bg-sheet text-muted hover:border-ink hover:text-ink'
                 }`}
               >

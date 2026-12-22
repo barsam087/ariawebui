@@ -58,7 +58,14 @@ function shortLink(line: string): string {
   return line.length > 48 ? `${line.slice(0, 45)}…` : line;
 }
 
-export function AddDownloadForm({ defaultQueueId }: { defaultQueueId?: string }) {
+export function AddDownloadForm({
+  defaultQueueId,
+  embedded = false,
+}: {
+  defaultQueueId?: string;
+  /** Inside a dialog the dialog supplies the title and outer frame. */
+  embedded?: boolean;
+}) {
   const push = useToast();
   const { state } = useApp();
   const queues = useMemo(
@@ -237,11 +244,13 @@ export function AddDownloadForm({ defaultQueueId }: { defaultQueueId?: string })
     }`;
 
   return (
-    <section className="rounded-[5px] border border-line bg-sheet shadow-[0_1px_0_rgba(20,34,45,0.04)]">
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line px-4 pt-3 sm:px-5">
-        <h2 className="pb-3 font-display text-lg leading-6 font-bold tracking-tight text-ink">
-          Add download
-        </h2>
+    <section className={embedded ? '' : 'rounded-xl border border-line bg-sheet'}>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line px-4 pt-2 sm:px-5">
+        {!embedded && (
+          <h2 className="pb-3 font-display text-lg leading-6 font-bold tracking-tight text-ink">
+            Add download
+          </h2>
+        )}
         <div role="tablist" aria-label="Download source" className="flex items-center">
           <button
             type="button"

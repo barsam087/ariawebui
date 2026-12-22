@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { X } from 'lucide-react';
 import { ApiError, api } from '../api';
 import { formatWindow, minutesToTime, timeToMinutes, toLocalString } from '../format';
 import { useApp } from '../store';
@@ -177,7 +178,7 @@ function QueueItem({ queue, allQueues, index, count }: { queue: Queue; allQueues
               <span className="badge border-line-strong bg-paper text-muted">default</span>
             )}
             {queue.paused ? (
-              <span className="badge border-signal/50 bg-signal/12 text-[#9c431a]">paused</span>
+              <span className="badge border-signal/40 bg-signal/10 text-signal">paused</span>
             ) : queue.openNow ? (
               <span className="badge border-go/35 bg-go/10 text-go">open</span>
             ) : (
@@ -466,28 +467,29 @@ export function QueueManager({ open, onClose }: { open: boolean; onClose: () => 
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-ink/45 px-3 py-8 sm:px-6">
+    <div
+      className="overlay-in fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/70 px-3 py-6 backdrop-blur-sm sm:px-6 sm:py-10"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="queue-manager-title"
-        className="w-full max-w-3xl rounded-[5px] border border-line bg-sheet shadow-[0_18px_50px_rgba(20,34,45,0.28)]"
+        className="sheet-in my-auto w-full max-w-3xl overflow-hidden rounded-2xl border border-line-strong/70 bg-sheet shadow-[0_30px_90px_-20px_rgba(0,0,0,0.85)]"
       >
-        <div className="flex items-center justify-between gap-3 border-b border-line bg-ink px-4 py-3 text-paper sm:px-5">
+        <div className="flex items-start justify-between gap-3 border-b border-line bg-[#0c131c] px-4 py-4 text-ink sm:px-5">
           <div>
             <h2 id="queue-manager-title" className="font-display text-lg font-bold tracking-tight">
               Queues
             </h2>
-            <p className="text-xs leading-5 text-paper/65">
+            <p className="mt-0.5 text-xs leading-5 text-muted">
               Dispatch order runs top to bottom. The global concurrency limit always wins.
             </p>
           </div>
-          <button
-            type="button"
-            className="cursor-pointer rounded-[3px] border border-paper/25 px-2.5 py-1 text-xs font-semibold text-paper hover:bg-paper/10"
-            onClick={onClose}
-          >
-            Close
+          <button type="button" className="icon-btn -mt-1 -mr-1" aria-label="Close queue manager" onClick={onClose}>
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
@@ -501,7 +503,7 @@ export function QueueManager({ open, onClose }: { open: boolean; onClose: () => 
           </ul>
         )}
 
-        <form onSubmit={create} noValidate className="border-t border-line bg-paper px-4 py-4 sm:px-5">
+        <form onSubmit={create} noValidate className="border-t border-line bg-[#0b121a] px-4 py-4 sm:px-5">
           <h3 className="font-display text-sm font-bold tracking-wide text-ink uppercase">New queue</h3>
           <div className="mt-3 grid gap-3">
             <div className="grid gap-x-4 gap-y-3 sm:grid-cols-[minmax(0,1fr)_13rem]">

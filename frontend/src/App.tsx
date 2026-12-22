@@ -1,30 +1,37 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  CirclePause,
+  Clock3,
+  Download,
+  LoaderCircle,
+  Menu,
+  PauseCircle,
+  Play,
+  Plus,
+  Square,
+  WifiOff,
+} from 'lucide-react';
 import { ApiError, api } from './api';
-import { ActiveTab } from './components/ActiveTab';
 import { AddDownloadForm } from './components/AddDownloadForm';
-import { BandwidthTab } from './components/BandwidthTab';
-import { Header } from './components/Header';
-import { HistoryTab } from './components/HistoryTab';
+import { DownloadsTable } from './components/DownloadsTable';
 import { LoginScreen } from './components/LoginScreen';
+import { Modal } from './components/Modal';
 import { QueueManager } from './components/QueueManager';
-import { QueueTab } from './components/QueueTab';
-import { SettingsTab } from './components/SettingsTab';
+import { SettingsDialog } from './components/SettingsDialog';
+import { Sidebar } from './components/Sidebar';
 import { ToastProvider, useToast } from './components/Toasts';
+import { toLocalString } from './format';
 import { StoreProvider, useApp } from './store';
+import type { Queue } from './types';
 
-type Tab = 'active' | 'queue' | 'history' | 'bandwidth' | 'settings';
-
-const PANEL_ID = 'main-tabpanel';
+type Dialog = 'add' | 'settings' | 'queues' | null;
 
 function Splash() {
   return (
     <div className="flex min-h-screen items-center justify-center px-4">
       <div className="flex items-center gap-3 text-muted">
-        <span
-          aria-hidden="true"
-          className="h-2.5 w-2.5 animate-pulse rounded-full bg-cobalt"
-        />
-        <span className="font-display text-lg font-semibold tracking-tight text-ink">
+        <LoaderCircle className="h-5 w-5 animate-spin text-cobalt" aria-hidden="true" />
+        <span className="font-display text-base font-semibold tracking-tight text-ink">
           Connecting to AriaWebUI…
         </span>
       </div>
@@ -32,223 +39,269 @@ function Splash() {
   );
 }
 
+function QueueStatusPill({ queue }: { queue: Queue }) {
+  if (queue.paused) {
+    return (
+      <span className="badge border-signal/30 bg-signal/10 text-signal">
+        <PauseCircle className="h-3 w-3" aria-hidden="true" />
+        Paused
+      </span>
+    );
+  }
+  if (queue.openNow) {
+    return (
+      <span className="badge border-go/30 bg-go/10 text-go">
+        <LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" />
+        Running
+      </span>
+    );
+  }
+  return (
+    <span className="badge border-signal/30 bg-signal/10 text-signal">
+      <Clock3 className="h-3 w-3" aria-hidden="true" />
+      Closed now
+    </span>
+  );
+}
+
 function Shell() {
   const { state, refresh, logout } = useApp();
   const push = useToast();
-  const [tab, setTab] = useState<Tab>('active');
-  const [queuePending, setQueuePending] = useState(false);
-  const [selectedQueueId, setSelectedQueueId] = useState<string>('all');
-  const [manageQueues, setManageQueues] = useState(false);
-
   const { overview, connected, auth, queues } = state;
 
-  // If the selected queue disappears (deleted), fall back to the global view.
-  useEffect(() => {
-    if (selectedQueueId !== 'all' && queues.length > 0 && !queues.some((q) => q.id === selectedQueueId)) {
-      setSelectedQueueId('all');
-    }
-  }, [queues, selectedQueueId]);
+  const [dialog, setDialog] = useState<Dialog>(null);
+  const [selectedQueueId, setSelectedQueueId] = useState<string | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [queuePending, setQueuePending] = useState(false);
+  const [globalPending, setGlobalPending] = useState(false);
 
+  const orderedQueues = useMemo(
+    () => [...queues].sort((a, b) => a.position - b.position || a.id.localeCompare(b.id)),
+    [queues],
+  );
+
+  // Pick the default queue first, then the first queue; fall back if the selected one is deleted.
+  useEffect(() => {
+    if (orderedQueues.length === 0) {
+      if (selectedQueueId !== null) setSelectedQueueId(null);
+      return;
+    }
+    if (!selectedQueueId || !orderedQueues.some((q) => q.id === selectedQueueId)) {
+      const fallback = orderedQueues.find((q) => q.id === 'default') ?? orderedQueues[0];
+      setSelectedQueueId(fallback.id);
+    }
+  }, [orderedQueues, selectedQueueId]);
+
+  const activeQueue = useMemo(
+    () => orderedQueues.find((q) => q.id === selectedQueueId) ?? null,
+    [orderedQueues, selectedQueueId],
+  );
   const queueNames = useMemo(() => {
     const map: Record<string, string> = {};
     for (const q of queues) map[q.id] = q.name;
     return map;
   }, [queues]);
+  const jobs = useMemo(() => {
+    const all = Object.values(state.jobs);
+    if (!activeQueue) return [];
+    return all.filter((j) => j.queueId === activeQueue.id);
+  }, [state.jobs, activeQueue]);
 
-  const jobs = useMemo(() => Object.values(state.jobs), [state.jobs]);
-  const scopedJobs = useMemo(
-    () => (selectedQueueId === 'all' ? jobs : jobs.filter((j) => j.queueId === selectedQueueId)),
-    [jobs, selectedQueueId],
-  );
-  const active = useMemo(
-    () => scopedJobs.filter((j) => j.status === 'downloading' || j.status === 'paused'),
-    [scopedJobs],
-  );
-  const queued = useMemo(() => scopedJobs.filter((j) => j.status === 'queued'), [scopedJobs]);
-  const scheduled = useMemo(() => scopedJobs.filter((j) => j.status === 'scheduled'), [scopedJobs]);
-  const history = useMemo(
-    () =>
-      scopedJobs.filter(
-        (j) => j.status === 'completed' || j.status === 'failed' || j.status === 'canceled',
-      ),
-    [scopedJobs],
-  );
+  const toggleActiveQueue = useCallback(async () => {
+    if (!activeQueue || queuePending) return;
+    const stopping = !activeQueue.paused;
+    setQueuePending(true);
+    try {
+      await (stopping ? api.pauseQueueById(activeQueue.id) : api.resumeQueueById(activeQueue.id));
+      push(stopping ? `“${activeQueue.name}” stopped — no new downloads start.` : `“${activeQueue.name}” started.`, 'success');
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : 'Network error';
+      push(`${stopping ? 'Stop' : 'Start'} queue failed: ${message}`, 'error');
+      if (!(err instanceof ApiError && err.status === 401)) void refresh();
+    } finally {
+      setQueuePending(false);
+    }
+  }, [activeQueue, queuePending, push, refresh]);
 
-  const setQueuePaused = useCallback(
-    async (pause: boolean) => {
-      if (queuePending) return;
-      setQueuePending(true);
-      try {
-        await (pause ? api.pauseQueue() : api.resumeQueue());
-      } catch (err) {
-        const message = err instanceof ApiError ? err.message : 'Network error';
-        push(`${pause ? 'Pause' : 'Resume'} queue failed: ${message}`, 'error');
-        if (!(err instanceof ApiError && err.status === 401)) void refresh();
-      } finally {
-        setQueuePending(false);
-      }
-    },
-    [queuePending, push, refresh],
-  );
-
-  const openSettings = useCallback(() => {
-    setTab('settings');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
+  const resumeGlobalQueue = useCallback(async () => {
+    if (globalPending) return;
+    setGlobalPending(true);
+    try {
+      await api.resumeQueue();
+      push('Global queue resumed.', 'success');
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : 'Network error';
+      push(`Resume global queue failed: ${message}`, 'error');
+      if (!(err instanceof ApiError && err.status === 401)) void refresh();
+    } finally {
+      setGlobalPending(false);
+    }
+  }, [globalPending, push, refresh]);
 
   if (auth === 'loading') return <Splash />;
   if (auth === 'needsLogin') return <LoginScreen />;
 
-  const tabs: { id: Tab; label: string; count?: number }[] = [
-    { id: 'active', label: 'Active', count: active.length },
-    { id: 'queue', label: 'Queue', count: queued.length + scheduled.length },
-    { id: 'history', label: 'History', count: history.length },
-    { id: 'bandwidth', label: 'Bandwidth' },
-    { id: 'settings', label: 'Settings' },
-  ];
+  const activeQueueIsPaused = activeQueue?.paused ?? false;
 
   return (
     <div className="min-h-screen">
-      <div className="mx-auto max-w-5xl px-3 py-4 sm:px-6 sm:py-7">
-        <Header
-          overview={overview}
-          connected={connected}
-          queues={queues}
-          selectedQueueId={selectedQueueId}
-          onSelectQueue={setSelectedQueueId}
-          onManageQueues={() => setManageQueues(true)}
-          onPauseQueue={() => void setQueuePaused(true)}
-          onResumeQueue={() => void setQueuePaused(false)}
-          onOpenSettings={openSettings}
-          onLogout={() => void logout()}
-        />
+      <Sidebar
+        overview={overview}
+        queues={orderedQueues}
+        selectedQueueId={selectedQueueId}
+        connected={connected}
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+        onSelectQueue={setSelectedQueueId}
+        onAddQueue={() => setDialog('queues')}
+        onOpenSettings={() => setDialog('settings')}
+        onLogout={() => void logout()}
+      />
 
-        {(!connected || overview.queuePaused) && (
-          <div className="mt-3 space-y-2">
-            {!connected && (
-              <div
-                role="status"
-                className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[4px] border border-signal/45 bg-[#fff5ee] px-4 py-2.5 text-[13px] leading-5 text-[#7c3412]"
-              >
-                <span
-                  aria-hidden="true"
-                  className="inline-block h-2 w-2 shrink-0 animate-pulse rounded-full bg-signal"
-                />
-                <span>
-                  <strong className="font-semibold">Live connection lost.</strong> Trying to
-                  reconnect — the view refreshes automatically when the stream is back.
-                </span>
+      <div className="flex min-h-screen min-w-0 flex-col xl:pl-64">
+        <header className="sticky top-0 z-20 border-b border-line bg-[#080c12]/85 backdrop-blur-xl">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3 sm:px-5 lg:px-6">
+            <button
+              type="button"
+              className="icon-btn -ml-1.5 border-line-strong bg-[#0d141d] text-ink xl:hidden"
+              aria-label="Open sidebar"
+              onClick={() => setSidebarOpen(true)}
+            >
+              <Menu className="h-4 w-4" aria-hidden="true" />
+            </button>
+
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                <h1 className="truncate font-display text-xl leading-7 font-semibold tracking-tight text-ink">
+                  {activeQueue?.name ?? 'No queue selected'}
+                </h1>
+                {activeQueue && <QueueStatusPill queue={activeQueue} />}
               </div>
-            )}
-            {overview.queuePaused && (
-              <div
-                role="status"
-                className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-[4px] border border-signal/55 bg-[#fff1e6] px-4 py-2.5 text-[13px] leading-5 text-[#7c3412]"
+              <p className="mt-0.5 truncate text-xs leading-5 text-muted">
+                {activeQueue ? (
+                  <>
+                    {activeQueue.stats.active} active · {activeQueue.stats.waiting} waiting
+                    {activeQueue.schedule && activeQueue.nextChangeAt !== null
+                      ? ` · next window change ${toLocalString(activeQueue.nextChangeAt, activeQueue.schedule.timezone)}`
+                      : ' · always open'}
+                  </>
+                ) : (
+                  'Create a queue with the + button in the sidebar.'
+                )}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className={`btn ${activeQueueIsPaused ? 'btn-primary' : ''}`}
+                disabled={!activeQueue || queuePending}
+                onClick={() => void toggleActiveQueue()}
+                title={activeQueue ? (activeQueueIsPaused ? 'Start the active queue' : 'Stop the active queue') : undefined}
               >
-                <span className="flex items-center gap-2.5">
-                  <span
-                    aria-hidden="true"
-                    className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-signal text-[10px] font-bold text-white"
-                  >
-                    ❚❚
-                  </span>
-                  <span>
-                    <strong className="font-semibold">Queue paused.</strong> Running downloads
-                    continue; no new job starts in any queue until you resume.
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  disabled={queuePending}
-                  onClick={() => void setQueuePaused(false)}
-                >
-                  {queuePending ? 'Resuming…' : 'Resume queue'}
-                </button>
-              </div>
-            )}
+                {queuePending ? (
+                  <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : activeQueueIsPaused ? (
+                  <Play className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Square className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                {queuePending ? 'Updating…' : activeQueueIsPaused ? 'Start queue' : 'Stop queue'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setDialog('add')}
+                title="Add a download to the active queue"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Add download
+              </button>
+            </div>
           </div>
-        )}
+        </header>
 
-        <main className="mt-5 space-y-5">
-          <AddDownloadForm
-            defaultQueueId={selectedQueueId === 'all' ? undefined : selectedQueueId}
+        <main className="mx-auto w-full max-w-[1560px] flex-1 px-4 py-5 sm:px-5 lg:px-6">
+          {(!connected || overview.queuePaused) && (
+            <div className="mb-4 space-y-2.5">
+              {!connected && (
+                <div
+                  role="status"
+                  className="flex items-start gap-3 rounded-xl border border-signal/30 bg-signal/[0.07] px-4 py-3 text-[13px] leading-5 text-amber-200"
+                >
+                  <WifiOff className="mt-0.5 h-4 w-4 shrink-0 text-signal" aria-hidden="true" />
+                  <span>
+                    <strong className="font-semibold text-amber-100">Live connection lost.</strong> Trying to
+                    reconnect — the view refreshes automatically when the stream is back.
+                  </span>
+                </div>
+              )}
+              {overview.queuePaused && (
+                <div
+                  role="status"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-signal/30 bg-signal/[0.07] px-4 py-3 text-[13px] leading-5 text-amber-200"
+                >
+                  <span className="flex items-start gap-3">
+                    <CirclePause className="mt-0.5 h-4 w-4 shrink-0 text-signal" aria-hidden="true" />
+                    <span>
+                      <strong className="font-semibold text-amber-100">Global queue paused.</strong> Running
+                      downloads continue; no new download starts in any queue until you resume.
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={globalPending}
+                    onClick={() => void resumeGlobalQueue()}
+                  >
+                    {globalPending ? (
+                      <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    {globalPending ? 'Resuming…' : 'Resume all'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          <DownloadsTable
+            jobs={jobs}
+            queues={orderedQueues}
+            activeQueue={activeQueue}
+            queueNames={queueNames}
+            onAddDownload={() => setDialog('add')}
           />
 
-          <section className="rounded-[5px] border border-line bg-sheet shadow-[0_1px_0_rgba(20,34,45,0.04)]">
-            <div
-              role="tablist"
-              aria-label="Downloads and settings"
-              className="flex flex-wrap items-center gap-x-1 gap-y-1 border-b border-line px-3 pt-2 sm:px-4"
-            >
-              {tabs.map((t) => {
-                const selected = tab === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    id={`tab-${t.id}`}
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    aria-controls={t.id === tab ? PANEL_ID : undefined}
-                    onClick={() => setTab(t.id)}
-                    className={`relative -mb-px inline-flex cursor-pointer items-center gap-1.5 rounded-t-[3px] border-b-2 px-3.5 py-2.5 text-sm leading-5 font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-cobalt ${
-                      selected
-                        ? 'border-cobalt text-ink'
-                        : 'border-transparent text-muted hover:border-line-strong hover:text-ink'
-                    }`}
-                  >
-                    {t.label}
-                    {t.count !== undefined && (
-                      <span
-                        className={`inline-block min-w-5 rounded-full px-1.5 py-0.5 text-center font-mono text-[11px] leading-4 tabular-nums ${
-                          selected ? 'bg-cobalt text-white' : 'bg-mist text-muted'
-                        }`}
-                      >
-                        {t.count}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div
-              id={PANEL_ID}
-              role="tabpanel"
-              aria-labelledby={`tab-${tab}`}
-              className="min-h-[12rem]"
-            >
-              {tab === 'active' && (
-                <ActiveTab jobs={active} queues={queues} queueNames={queueNames} />
-              )}
-              {tab === 'queue' && (
-                <QueueTab
-                  queued={queued}
-                  scheduled={scheduled}
-                  queues={queues}
-                  queueNames={queueNames}
-                  selectedQueueId={selectedQueueId}
-                />
-              )}
-              {tab === 'history' && (
-                <HistoryTab jobs={history} queues={queues} queueNames={queueNames} />
-              )}
-              {tab === 'bandwidth' && <BandwidthTab />}
-              {tab === 'settings' && <SettingsTab />}
-            </div>
-          </section>
+          <footer className="mt-5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-1 pb-2 text-[11px] leading-4 text-muted">
+            <span>AriaWebUI — SQLite owns the queue, aria2 does the downloads.</span>
+            <span className="font-mono tabular-nums">
+              {Object.keys(state.jobs).length} download{Object.keys(state.jobs).length === 1 ? '' : 's'} known ·{' '}
+              {connected ? 'live updates on' : 'reconnecting'}
+            </span>
+          </footer>
         </main>
-
-        <footer className="mt-5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-1 pb-2 text-[11px] leading-4 text-muted">
-          <span>AriaWebUI — SQLite owns the queue, aria2 does the downloads.</span>
-          <span className="font-mono">
-            {jobs.length} job{jobs.length === 1 ? '' : 's'} known ·{' '}
-            {connected ? 'live updates on' : 'reconnecting'}
-          </span>
-        </footer>
       </div>
-      <QueueManager open={manageQueues} onClose={() => setManageQueues(false)} />
+
+      <Modal
+        open={dialog === 'add'}
+        onClose={() => setDialog(null)}
+        title="Add download"
+        description={
+          activeQueue
+            ? `New downloads are added to “${activeQueue.name}” unless you pick another queue.`
+            : 'Paste links or upload a torrent / metalink file.'
+        }
+        icon={<Download className="h-4 w-4" aria-hidden="true" />}
+        size="3xl"
+      >
+        <AddDownloadForm defaultQueueId={activeQueue?.id} embedded />
+      </Modal>
+
+      <SettingsDialog open={dialog === 'settings'} onClose={() => setDialog(null)} />
+
+      <QueueManager open={dialog === 'queues'} onClose={() => setDialog(null)} />
     </div>
   );
 }
