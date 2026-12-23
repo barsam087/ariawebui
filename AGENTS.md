@@ -58,6 +58,8 @@ Docker (repo root):
 
 ## Changing things safely
 
+- Workflow for every change: create a new branch, commit the work there, and open a pull request; do not commit directly to `main`.
+- Always test on the local Docker install before finishing (`docker compose up --build -d`, then verify health, logs, and the compose smoke test).
 - API/schema changes: update backend serde models, `frontend/src/types.ts`, and the docs (`README.md` §8.2 / `PLAN.md` §1 and `USAGE.md` where user-facing). Keep DB -> API mapping explicit.
 - New per-download option: add the camelCase key to `ALLOWED_OPTION_KEYS` and `option_to_aria2`, add validation in `services/jobs.rs::validate_options`, and update the UI/docs.
 - Before finishing: run backend fmt/clippy/test; run frontend typecheck/build if frontend changed; if Dockerfile, dependencies, aria2 args, or runtime behavior changed, rebuild the image, check size, boot via compose, verify health/logs, and re-check idle RSS/CPU when lifecycle/polling behavior changed.
