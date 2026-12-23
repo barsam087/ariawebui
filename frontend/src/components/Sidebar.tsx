@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState, type DragEvent } from 'react';
 import {
   ArrowDown,
   ArrowDownUp,
@@ -25,6 +25,8 @@ interface SidebarProps {
   onAddQueue: () => void;
   onOpenSettings: () => void;
   onLogout: () => void;
+  onReorderQueues: (ids: string[]) => void;
+  reorderingQueues: boolean;
 }
 
 /** A queue is "running" when it is not paused and its window is open now. */
@@ -42,7 +44,7 @@ function QueueStateIcon({ queue }: { queue: Queue }) {
     );
   }
   if (queue.paused) {
-    return <PauseCircle className="h-4 w-4 shrink-0 text-signal" aria-label="Paused" />;
+    return <PauseCircle className="h-4 w-4 shrink-0 text-signal" aria-label="Stopped" />;
   }
   return <Clock3 className="h-4 w-4 shrink-0 text-signal" aria-label="Outside schedule window" />;
 }
@@ -58,11 +60,50 @@ export function Sidebar({
   onAddQueue,
   onOpenSettings,
   onLogout,
+  onReorderQueues,
+  reorderingQueues,
 }: SidebarProps) {
   const ordered = useMemo(
     () => [...queues].sort((a, b) => a.position - b.position || a.id.localeCompare(b.id)),
     [queues],
   );
+  const [dragId, setDragId] = useState<string | null>(null);
+
+  const moveQueue = (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (reorderingQueues || target < 0 || target >= ordered.length) return;
+    const ids = ordered.map((q) => q.id);
+    const [id] = ids.splice(index, 1);
+    ids.splice(target, 0, id);
+    onReorderQueues(ids);
+  };
+
+  const onDragStart = (e: DragEvent<HTMLLIElement>, id: string) => {
+    setDragId(id);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', id);
+  };
+
+  const onDragOver = (e: DragEvent<HTMLLIElement>) => {
+    if (!dragId) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+  };
+
+  const onDrop = (e: DragEvent<HTMLLIElement>, targetId: string) => {
+    e.preventDefault();
+    const sourceId = dragId;
+    setDragId(null);
+    if (!sourceId || sourceId === targetId || reorderingQueues) return;
+    const ids = ordered.map((q) => q.id);
+    const sourceIndex = ids.indexOf(sourceId);
+    if (sourceIndex < 0) return;
+    ids.splice(sourceIndex, 1);
+    const targetIndex = ids.indexOf(targetId);
+    if (targetIndex < 0) return;
+    ids.splice(targetIndex, 0, sourceId);
+    onReorderQueues(ids);
+  };
 
   return (
     <>
@@ -163,13 +204,27 @@ export function Sidebar({
               </p>
             ) : (
               <ul className="space-y-1">
-                {ordered.map((q) => {
+                {ordered.map((q, index) => {
                   const selected = q.id === selectedQueueId;
                   const badge = q.stats.active + q.stats.waiting;
                   const running = isQueueRunning(q);
-                  const stateLabel = q.paused ? 'paused' : running ? 'running' : 'closed now';
+                  const stateLabel = q.paused ? 'stopped' : running ? 'running' : 'closed now';
                   return (
-                    <li key={q.id}>
+                    <li
+                      key={q.id}
+                      draggable={!reorderingQueues}
+                      onDragStart={(e) => onDragStart(e, q.id)}
+                      onDragOver={onDragOver}
+                      onDrop={(e) => onDrop(e, q.id)}
+                      onDragEnd={() => setDragId(null)}
+                      className={`group flex cursor-grab items-center gap-0.5 rounded-xl border pr-1 transition-colors active:cursor-grabbing ${
+                        dragId === q.id ? 'opacity-40' : ''
+                      } ${
+                        selected
+                          ? 'border-cobalt/25 bg-cobalt/[0.09] text-ink'
+                          : 'border-transparent text-ink-2 hover:border-line hover:bg-white/[0.035] hover:text-ink'
+                      }`}
+                    >
                       <button
                         type="button"
                         aria-current={selected ? 'page' : undefined}
@@ -177,12 +232,8 @@ export function Sidebar({
                           onSelectQueue(q.id);
                           onClose();
                         }}
-                        title={`${q.name} — ${stateLabel}`}
-                        className={`group flex w-full cursor-pointer items-center gap-2.5 rounded-xl border px-2.5 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt ${
-                          selected
-                            ? 'border-cobalt/25 bg-cobalt/[0.09] text-ink'
-                            : 'border-transparent text-ink-2 hover:border-line hover:bg-white/[0.035] hover:text-ink'
-                        }`}
+                        title={`${q.name} — ${stateLabel} (drag to reorder)`}
+                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt"
                       >
                         <QueueStateIcon queue={q} />
                         <span className="min-w-0 flex-1">
@@ -201,6 +252,28 @@ export function Sidebar({
                           </span>
                         )}
                       </button>
+                      <span className="flex shrink-0 flex-col">
+                        <button
+                          type="button"
+                          aria-label={`Move queue ${q.name} earlier`}
+                          title="Move queue earlier"
+                          disabled={index === 0 || reorderingQueues}
+                          onClick={() => moveQueue(index, -1)}
+                          className="grid h-4 w-5 cursor-pointer place-items-center rounded text-muted transition-colors hover:bg-mist hover:text-ink focus-visible:outline-2 focus-visible:outline-cobalt disabled:cursor-not-allowed disabled:opacity-25"
+                        >
+                          <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Move queue ${q.name} later`}
+                          title="Move queue later"
+                          disabled={index === ordered.length - 1 || reorderingQueues}
+                          onClick={() => moveQueue(index, 1)}
+                          className="grid h-4 w-5 cursor-pointer place-items-center rounded text-muted transition-colors hover:bg-mist hover:text-ink focus-visible:outline-2 focus-visible:outline-cobalt disabled:cursor-not-allowed disabled:opacity-25"
+                        >
+                          <ArrowDown className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      </span>
                     </li>
                   );
                 })}

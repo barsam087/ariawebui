@@ -213,6 +213,28 @@ impl FakeAria2 {
     pub fn last_global_options(&self) -> Map<String, Value> {
         self.inner.lock().unwrap().last_global_options.clone()
     }
+
+    /// Test hook: insert a synthetic download (active by default).
+    pub fn add_dl(&self, dl: DlStatus) {
+        let mut st = self.inner.lock().unwrap();
+        if let Some(gid) = dl.gid().map(str::to_string) {
+            if dl.status_str() == "complete" || dl.status_str() == "error" {
+                st.stopped.push(dl);
+            } else {
+                st.active.insert(gid, dl);
+            }
+        }
+    }
+
+    /// Test hook: set `followedBy` on an active or waiting download.
+    pub fn set_followed_by(&self, gid: &str, followed_by: &str) {
+        let mut st = self.inner.lock().unwrap();
+        if let Some(d) = st.active.get_mut(gid) {
+            d.followed_by = Some(followed_by.to_string());
+        } else if let Some(d) = st.waiting.iter_mut().find(|d| d.gid() == Some(gid)) {
+            d.followed_by = Some(followed_by.to_string());
+        }
+    }
 }
 
 fn not_found(gid: &str) -> RpcError {

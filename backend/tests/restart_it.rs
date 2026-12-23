@@ -311,6 +311,17 @@ async fn restart_reconciles_queued_scheduled_paused_and_partial_jobs() {
         &tmp.path().join("app1.log"),
     );
     app.wait_healthy(Duration::from_secs(20)).await;
+    // Queues start stopped by default; this scenario tests automatic queue
+    // dispatch across a restart, so resume the default queue explicitly.
+    let resp = app
+        .client
+        .post(format!("{}/api/queues/default/resume", app.base()))
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .expect("resume default queue");
+    assert!(resp.status().is_success(), "resume: {}", resp.status());
 
     // Completed job before the restart must stay completed afterwards.
     let done = app.add(&server.url("/done.bin"), "done", None).await;

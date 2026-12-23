@@ -44,14 +44,35 @@ pub fn plan_reconcile(
         };
         // Resolve followedBy chains (metadata -> real torrent), at most 2 hops.
         let mut gid = start_gid.to_string();
+        if !active_map.contains_key(gid.as_str())
+            && let Some((child_gid, _)) = active_map
+                .iter()
+                .find(|(_, d)| d.belongs_to.as_deref() == Some(start_gid))
+        {
+            gid = child_gid.to_string();
+        }
+        let mut unresolved_follow = false;
         for _ in 0..=2 {
             let Some(d) = active_map.get(gid.as_str()) else {
                 break;
             };
             match d.followed_by.as_deref().filter(|s| !s.is_empty()) {
-                Some(fb) if fb != gid => gid = fb.to_string(),
+                Some(fb) if fb != gid => {
+                    if active_map.contains_key(fb) {
+                        gid = fb.to_string();
+                    } else {
+                        // The metadata entry points at a followed download that
+                        // is not visible yet. Keep the tracked metadata GID and
+                        // do not finalize/requeue from the metadata entry alone.
+                        unresolved_follow = true;
+                        break;
+                    }
+                }
                 _ => break,
             }
+        }
+        if unresolved_follow {
+            continue;
         }
         let mut j = orig.clone();
         let mut changed = false;
@@ -298,6 +319,35 @@ mod tests {
             assert_eq!(j.status, Status::Queued);
             assert_eq!(j.aria2_gid, None);
         }
+    }
+
+    #[test]
+    fn followed_by_pending_keeps_metadata_gid_and_does_not_requeue() {
+        let job = base_job(Status::Downloading, Some("meta"));
+        let active = vec![dl(
+            json!({"gid":"meta","status":"active","followedBy":"not-visible-yet","files":[{"path":"/downloads/[METADATA]x"}]}),
+        )];
+        let out = plan_reconcile(&[job], &active, &[], &[], 5);
+        assert!(
+            out.is_empty(),
+            "pending followedBy must not touch the job: {out:?}"
+        );
+    }
+
+    #[test]
+    fn stopped_metadata_followed_by_resolves_to_target() {
+        let job = base_job(Status::Downloading, Some("meta"));
+        let stopped = vec![
+            dl(json!({"gid":"meta","status":"complete","followedBy":"real"})),
+            dl(
+                json!({"gid":"real","status":"complete","totalLength":"500","completedLength":"500","bittorrent":{"info":{"name":"My Torrent"}}}),
+            ),
+        ];
+        let out = plan_reconcile(&[job], &[], &[], &stopped, 5);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].status, Status::Completed);
+        assert_eq!(out[0].name.as_deref(), Some("My Torrent"));
+        assert_eq!(out[0].aria2_gid, None);
     }
 
     #[test]

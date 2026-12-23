@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 fn db_now() -> i64 {
     std::time::SystemTime::now()
@@ -104,11 +104,21 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              CREATE INDEX IF NOT EXISTS idx_jobs_queue ON jobs(queue_id, status, position);
              INSERT OR IGNORE INTO queues
                (id, name, position, paused, max_concurrent, schedule_start, schedule_end, schedule_days, timezone, created_at, updated_at)
-               VALUES ('default', 'Default', 0, 0, NULL, NULL, NULL, '', 'UTC', {now}, {now});
+               VALUES ('default', 'Default', 0, 1, NULL, NULL, NULL, '', 'UTC', {now}, {now});
              PRAGMA user_version = 2;
              COMMIT;"
         );
         conn.execute_batch(&v2)?;
+        version = 2;
+    }
+    if version < 3 {
+        // v3: per-job manual start override and queues stopped by default.
+        let v3 = "BEGIN;
+                  ALTER TABLE jobs ADD COLUMN manual_start INTEGER NOT NULL DEFAULT 0;
+                  UPDATE queues SET paused = 1;
+                  PRAGMA user_version = 3;
+                  COMMIT;";
+        conn.execute_batch(v3)?;
     }
     Ok(())
 }
@@ -145,7 +155,7 @@ pub fn seed_settings(conn: &Connection, max_concurrent: u32) -> rusqlite::Result
 
 const JOB_COLS: &str = "id, kind, source, source_file, name, dir, options, status, position, \
     scheduled_at, repeat_rule, timezone, aria2_gid, aria2_status, seeder, total_length, \
-    completed_length, error_code, error_message, created_at, started_at, finished_at, updated_at, queue_id";
+    completed_length, error_code, error_message, created_at, started_at, finished_at, updated_at, queue_id, manual_start";
 
 fn row_to_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
     let id: String = row.get(0)?;
@@ -172,6 +182,7 @@ fn row_to_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
     let finished_at: Option<i64> = row.get(21)?;
     let updated_at: i64 = row.get(22)?;
     let queue_id: String = row.get(23)?;
+    let manual_start: i64 = row.get(24)?;
 
     let uris: Option<Vec<String>> = source.and_then(|s| serde_json::from_str(&s).ok());
     let options: Map<String, Value> = serde_json::from_str(&options_s).unwrap_or_default();
@@ -199,6 +210,7 @@ fn row_to_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
         aria2_gid,
         aria2_status,
         seeder: seeder != 0,
+        manual_start: manual_start != 0,
         updated_at,
         download_speed: None,
         upload_speed: None,
@@ -215,8 +227,8 @@ pub fn insert_job(conn: &Connection, job: &Job) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO jobs (id, kind, source, source_file, name, dir, options, status, position, \
          scheduled_at, repeat_rule, timezone, aria2_gid, aria2_status, seeder, total_length, \
-         completed_length, error_code, error_message, created_at, started_at, finished_at, updated_at, queue_id) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)",
+         completed_length, error_code, error_message, created_at, started_at, finished_at, updated_at, queue_id, manual_start) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)",
         params![
             job.id,
             job.kind.as_str(),
@@ -242,6 +254,7 @@ pub fn insert_job(conn: &Connection, job: &Job) -> rusqlite::Result<()> {
             job.finished_at,
             job.updated_at,
             job.queue_id,
+            job.manual_start as i64,
         ],
     )?;
     Ok(())
@@ -257,7 +270,7 @@ pub fn update_job(conn: &Connection, job: &Job) -> rusqlite::Result<()> {
          status=?8, position=?9, scheduled_at=?10, repeat_rule=?11, timezone=?12, aria2_gid=?13, \
          aria2_status=?14, seeder=?15, total_length=?16, completed_length=?17, error_code=?18, \
          error_message=?19, created_at=?20, started_at=?21, finished_at=?22, updated_at=?23, \
-         queue_id=?24 WHERE id=?1",
+         queue_id=?24, manual_start=?25 WHERE id=?1",
         params![
             job.id,
             job.kind.as_str(),
@@ -283,6 +296,7 @@ pub fn update_job(conn: &Connection, job: &Job) -> rusqlite::Result<()> {
             job.finished_at,
             job.updated_at,
             job.queue_id,
+            job.manual_start as i64,
         ],
     )?;
     Ok(())
@@ -420,6 +434,20 @@ pub fn count_queued_in_queue(conn: &Connection, queue_id: &str) -> rusqlite::Res
 pub fn next_queued_in_queue(conn: &Connection, queue_id: &str) -> rusqlite::Result<Option<Job>> {
     let sql = format!(
         "SELECT {JOB_COLS} FROM jobs WHERE status = 'queued' AND queue_id = ?1 \
+         ORDER BY position ASC, created_at ASC LIMIT 1"
+    );
+    conn.query_row(&sql, params![queue_id], row_to_job)
+        .optional()
+}
+
+/// Next queued job in a queue that was explicitly started by the user, so it
+/// may run even while the queue is paused or outside its schedule window.
+pub fn next_queued_manual_in_queue(
+    conn: &Connection,
+    queue_id: &str,
+) -> rusqlite::Result<Option<Job>> {
+    let sql = format!(
+        "SELECT {JOB_COLS} FROM jobs WHERE status = 'queued' AND manual_start = 1 AND queue_id = ?1 \
          ORDER BY position ASC, created_at ASC LIMIT 1"
     );
     conn.query_row(&sql, params![queue_id], row_to_job)
@@ -905,7 +933,7 @@ mod tests {
         let v: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 2);
+        assert_eq!(v, 3);
         let s = get_settings(&conn).unwrap();
         assert_eq!(s.max_concurrent, 3);
         assert_eq!(s.max_overall_download_limit, 0);
@@ -914,6 +942,45 @@ mod tests {
         assert_eq!(queues.len(), 1);
         assert_eq!(queues[0].id, "default");
         assert_eq!(queues[0].name, "Default");
+        assert!(queues[0].paused, "queues must start stopped by default");
+    }
+
+    #[test]
+    fn migrate_v2_to_v3_pauses_queues_and_adds_manual_start() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(V1_SQL).unwrap();
+        conn.execute(
+            "INSERT INTO jobs (id, kind, source, status, position, created_at, updated_at) \
+             VALUES ('old2','uri','[\"http://x\"]','queued',1,1,1)",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE queues (
+               id TEXT PRIMARY KEY, name TEXT NOT NULL, position INTEGER NOT NULL,
+               paused INTEGER NOT NULL DEFAULT 0, max_concurrent INTEGER,
+               schedule_start INTEGER, schedule_end INTEGER,
+               schedule_days TEXT NOT NULL DEFAULT '', timezone TEXT NOT NULL DEFAULT 'UTC',
+               created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+             );
+             ALTER TABLE jobs ADD COLUMN queue_id TEXT NOT NULL DEFAULT 'default';
+             INSERT INTO queues (id,name,position,paused,created_at,updated_at)
+               VALUES ('default','Default',0,0,1,1),('night','Night',1,0,1,1);
+             PRAGMA user_version = 2;
+             COMMIT;",
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+        let v: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 3);
+        let queues = list_queues(&conn).unwrap();
+        assert!(queues.iter().all(|q| q.paused));
+        let job = get_job(&conn, "old2").unwrap().unwrap();
+        assert!(!job.manual_start);
     }
 
     #[test]
@@ -935,13 +1002,15 @@ mod tests {
         let v: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 2);
+        assert_eq!(v, 3);
         let q = get_queue(&conn, "default").unwrap().unwrap();
         assert_eq!(q.name, "Default");
+        assert!(q.paused);
         assert_eq!(count_jobs_in_queue(&conn, "default").unwrap(), 1);
         let job = get_job(&conn, "old1").unwrap().unwrap();
         assert_eq!(job.queue_id, "default");
         assert_eq!(job.position, 5);
+        assert!(!job.manual_start);
         // speed_rules table exists
         assert!(list_speed_rules(&conn).unwrap().is_empty());
     }
@@ -969,13 +1038,14 @@ mod tests {
         let v: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 2);
+        assert_eq!(v, 3);
         let job = get_job(&conn, "filejob").unwrap().unwrap();
         assert_eq!(job.queue_id, "default");
         assert_eq!(job.position, 2);
         let queues = list_queues(&conn).unwrap();
         assert_eq!(queues.len(), 1);
         assert_eq!(queues[0].id, "default");
+        assert!(queues[0].paused);
     }
 
     #[test]

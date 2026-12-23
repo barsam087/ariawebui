@@ -206,7 +206,11 @@ pub fn validate_uris(kind: Kind, uris: &[String]) -> Result<(), AppError> {
             Ok(())
         }
         Kind::Magnet => {
-            if uris.len() != 1 || !uris[0].starts_with("magnet:?") || uris[0].len() < 12 {
+            let ok = uris.len() == 1
+                && uris[0].len() > "magnet:?".len()
+                && uris[0].to_ascii_lowercase().starts_with("magnet:?")
+                && !uris[0].chars().any(|c| c.is_control());
+            if !ok {
                 return Err(AppError::BadRequest(
                     "magnet jobs require exactly one 'magnet:?...' URI".into(),
                 ));
@@ -406,6 +410,7 @@ pub async fn pause_job(state: &AppState, id: &str) -> Result<Job, AppError> {
         let mut j = db::get_job(&db, id)?.ok_or(AppError::NotFound)?;
         j.status = Status::Paused;
         j.aria2_status = Some("paused".into());
+        j.manual_start = false;
         j.updated_at = now;
         db::update_job(&db, &j)?;
         j
@@ -436,10 +441,9 @@ pub async fn resume_job(state: &Arc<AppState>, id: &str) -> Result<Job, AppError
             Some(q) => {
                 let queue_cap = q.max_concurrent.unwrap_or(s.max_concurrent);
                 let queue_active = db::active_in_queue(&db, &q.id)?;
-                !s.queue_paused
-                    && global_active < s.max_concurrent
-                    && queue_active < queue_cap
-                    && crate::services::queues::queue_open(&q, now)
+                // Resuming a single job is an explicit manual start: it may run
+                // even while the queue itself is paused or outside its window.
+                !s.queue_paused && global_active < s.max_concurrent && queue_active < queue_cap
             }
             None => false,
         }
@@ -452,6 +456,7 @@ pub async fn resume_job(state: &Arc<AppState>, id: &str) -> Result<Job, AppError
                     let mut j = db::get_job(&db, id)?.ok_or(AppError::NotFound)?;
                     j.status = Status::Downloading;
                     j.aria2_status = Some("active".into());
+                    j.manual_start = false;
                     if j.started_at.is_none() {
                         j.started_at = Some(now);
                     }
@@ -505,6 +510,7 @@ fn queue_paused_gid(
         next_status(j.status, Action::Resume)?;
         j.status = Status::Queued;
         j.aria2_gid = gid;
+        j.manual_start = true;
         j.updated_at = now;
         db::update_job(&db, &j)?;
         j
@@ -532,6 +538,7 @@ pub async fn cancel_job(state: &AppState, id: &str) -> Result<Job, AppError> {
         j.status = Status::Canceled;
         j.aria2_gid = None;
         j.aria2_status = None;
+        j.manual_start = false;
         j.finished_at = Some(now);
         j.updated_at = now;
         db::update_job(&db, &j)?;
@@ -561,6 +568,7 @@ pub fn retry_job(state: &AppState, id: &str) -> Result<Job, AppError> {
         j.total_length = 0;
         j.completed_length = 0;
         j.seeder = false;
+        j.manual_start = false;
         j.scheduled_at = None;
         j.repeat = None;
         let pos = db::next_position_append(&db, &j.queue_id)?;
@@ -586,6 +594,7 @@ pub fn start_now(state: &AppState, id: &str) -> Result<Job, AppError> {
         j.status = Status::Queued;
         j.scheduled_at = None;
         j.repeat = None;
+        j.manual_start = true;
         let pos = db::next_position_prepend(&db, &j.queue_id)?;
         j.position = pos;
         j.updated_at = now;
@@ -644,6 +653,7 @@ pub fn patch_job(state: &AppState, id: &str, patch: JobPatch) -> Result<Job, App
                 let pos = db::next_position_append(&db, qid)?;
                 j.queue_id = qid.to_string();
                 j.position = pos;
+                j.manual_start = false;
             }
         }
         let mut scheduled = j.scheduled_at;
@@ -659,6 +669,7 @@ pub fn patch_job(state: &AppState, id: &str, patch: JobPatch) -> Result<Job, App
                     }
                     scheduled = Some(ts);
                     j.status = Status::Scheduled;
+                    j.manual_start = false;
                 }
                 _ => {
                     scheduled = None;
@@ -994,6 +1005,8 @@ mod tests {
         assert!(validate_uris(Kind::Uri, &["file:///etc/passwd".into()]).is_err());
         assert!(validate_uris(Kind::Uri, &["ftp://host/file".into()]).is_ok());
         assert!(validate_uris(Kind::Magnet, &["magnet:?xt=urn:btih:abcdef".into()]).is_ok());
+        assert!(validate_uris(Kind::Magnet, &["MAGNET:?xt=urn:btih:abcdef".into()]).is_ok());
+        assert!(validate_uris(Kind::Magnet, &["magnet:?".into()]).is_err());
         assert!(validate_uris(Kind::Magnet, &["http://x".into()]).is_err());
         assert!(validate_uris(Kind::Magnet, &["magnet:?a".into(), "magnet:?b".into()]).is_err());
     }

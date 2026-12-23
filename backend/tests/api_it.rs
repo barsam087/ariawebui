@@ -24,6 +24,15 @@ struct TestEnv {
 
 impl TestEnv {
     async fn new(password: Option<&str>) -> Self {
+        Self::new_inner(password, true).await
+    }
+
+    /// Fresh DB without resuming the default queue (queues are stopped by default).
+    async fn new_paused_default(password: Option<&str>) -> Self {
+        Self::new_inner(password, false).await
+    }
+
+    async fn new_inner(password: Option<&str>, resume_default: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let config_dir = tmp.path().join("config");
         let download_dir = tmp.path().join("downloads");
@@ -37,6 +46,14 @@ impl TestEnv {
         config.poll_interval_ms = 20;
         let fake = FakeAria2::new();
         let state = AppState::new(conn, Arc::new(fake.clone()) as Arc<dyn Aria2Api>, config);
+        if resume_default {
+            // Legacy tests assume the default queue dispatches automatically; the
+            // dedicated stopped-by-default tests use `new_paused_default`.
+            let db = ariawebui::errors::lock_db(&state.db).unwrap();
+            let mut q = ariawebui::db::get_queue(&db, "default").unwrap().unwrap();
+            q.paused = false;
+            ariawebui::db::update_queue(&db, &q).unwrap();
+        }
         let app = api::build_router(state.clone());
         Self {
             state,
@@ -1057,10 +1074,20 @@ fn always_open_schedule() -> Value {
     json!({"startMinute": 0, "endMinute": 1440, "days": [0, 1, 2, 3, 4, 5, 6], "timezone": "UTC"})
 }
 
+/// Create a queue and resume it, for tests focused on dispatch/scheduling.
+/// (The API itself creates queues stopped; dedicated tests assert that.)
 async fn create_queue(env: &TestEnv, body: Value) -> Queue {
     let (st, v, _) = env.req(Method::POST, "/api/queues", Some(body)).await;
     assert_eq!(st, StatusCode::CREATED, "{v}");
-    serde_json::from_value(v).unwrap()
+    let mut q: Queue = serde_json::from_value(v).unwrap();
+    if q.paused {
+        let (st, v, _) = env
+            .req(Method::POST, &format!("/api/queues/{}/resume", q.id), None)
+            .await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        q = serde_json::from_value(v).unwrap();
+    }
+    q
 }
 
 #[tokio::test]
@@ -1986,4 +2013,253 @@ async fn bandwidth_applier_only_calls_aria2_when_pair_changes() {
     assert!(last.get("max-concurrent-downloads").is_none());
     // Applying again with the same pair is a no-op.
     assert!(!bandwidth::apply_effective_limits(&env.state).await);
+}
+
+#[tokio::test]
+async fn queues_stopped_by_default_and_manual_job_start_override() {
+    let env = TestEnv::new_paused_default(None).await;
+    let (st, v, _) = env.req(Method::GET, "/api/queues", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let list: Vec<Queue> = serde_json::from_value(v).unwrap();
+    assert_eq!(list.len(), 1);
+    assert!(list[0].paused, "fresh default queue must be stopped");
+    assert!(!list[0].open_now);
+
+    // New queues are created stopped too.
+    let (st, v, _) = env
+        .req(
+            Method::POST,
+            "/api/queues",
+            Some(json!({"name": "Created"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let created: Queue = serde_json::from_value(v).unwrap();
+    assert!(created.paused, "new queues must start stopped");
+    assert!(!created.open_now);
+
+    let j1 = env.create_uri(vec!["http://example.com/manual1.bin"]).await;
+    let j2 = env.create_uri(vec!["http://example.com/manual2.bin"]).await;
+    env.dispatch().await;
+    assert_eq!(env.job(&j1.id).await.status, Status::Queued);
+    assert_eq!(env.job(&j2.id).await.status, Status::Queued);
+    assert!(env.fake.active_gids().is_empty());
+
+    // Explicitly starting one job runs only that job while the queue stays stopped.
+    let (st, v, _) = env
+        .req(
+            Method::POST,
+            &format!("/api/jobs/{}/start-now", j2.id),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    env.dispatch().await;
+    assert_eq!(env.job(&j2.id).await.status, Status::Downloading);
+    assert_eq!(env.job(&j1.id).await.status, Status::Queued);
+    assert_eq!(env.fake.active_gids().len(), 1);
+    assert!(
+        !env.db_job(&j2.id).await.manual_start,
+        "flag consumed on dispatch"
+    );
+    let q = {
+        let (_, v, _) = env.req(Method::GET, "/api/queues", None).await;
+        let list: Vec<Queue> = serde_json::from_value(v).unwrap();
+        list.into_iter().find(|q| q.id == "default").unwrap()
+    };
+    assert!(q.paused, "starting one job must not resume the queue");
+
+    // Stopping one job never touches the queue.
+    let (st, _, _) = env
+        .req(Method::POST, &format!("/api/jobs/{}/pause", j2.id), None)
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(env.job(&j2.id).await.status, Status::Paused);
+
+    // Resume of a single paused job works while its queue is stopped.
+    let (st, v, _) = env
+        .req(Method::POST, &format!("/api/jobs/{}/resume", j2.id), None)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let resumed: Job = serde_json::from_value(v).unwrap();
+    assert_eq!(resumed.status, Status::Downloading);
+    assert!(env.fake.active_gids().contains(&"gid1".to_string()));
+
+    // Global queue pause still wins over a manual start.
+    env.set_setting(json!({"maxConcurrent": 3})).await;
+    let (st, _, _) = env.req(Method::POST, "/api/queue/pause", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = env
+        .req(
+            Method::POST,
+            &format!("/api/jobs/{}/start-now", j1.id),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    env.dispatch().await;
+    assert_eq!(
+        env.job(&j1.id).await.status,
+        Status::Queued,
+        "global pause blocks manual starts"
+    );
+    let (st, _, _) = env.req(Method::POST, "/api/queue/resume", None).await;
+    assert_eq!(st, StatusCode::OK);
+    env.dispatch().await;
+    assert_eq!(env.job(&j1.id).await.status, Status::Downloading);
+}
+
+#[tokio::test]
+async fn manual_job_start_works_for_closed_window_queue_and_respects_caps() {
+    let env = TestEnv::new(None).await;
+    env.set_setting(json!({"maxConcurrent": 1})).await;
+    let closed = create_queue(
+        &env,
+        json!({"name": "ClosedManual", "schedule": closed_window_schedule()}),
+    )
+    .await;
+    let (st, v) = env
+        .create_uri_full(
+            json!({"kind":"uri","uris":["http://example.com/cm1.bin"],"queueId": closed.id}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let j1: Job = serde_json::from_value(v).unwrap();
+    let (_, v) = env
+        .create_uri_full(
+            json!({"kind":"uri","uris":["http://example.com/cm2.bin"],"queueId": closed.id}),
+        )
+        .await;
+    let j2: Job = serde_json::from_value(v).unwrap();
+
+    // Normal dispatch leaves closed-window work queued.
+    env.dispatch().await;
+    assert_eq!(env.job(&j1.id).await.status, Status::Queued);
+    assert!(env.fake.active_gids().is_empty());
+
+    // Manual start runs the requested job despite the closed window, but the
+    // global cap (1) still prevents a second manual job from starting.
+    let (st, _, _) = env
+        .req(
+            Method::POST,
+            &format!("/api/jobs/{}/start-now", j2.id),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    env.dispatch().await;
+    assert_eq!(env.job(&j2.id).await.status, Status::Downloading);
+    let (st, _, _) = env
+        .req(
+            Method::POST,
+            &format!("/api/jobs/{}/start-now", j1.id),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    env.dispatch().await;
+    assert_eq!(env.job(&j2.id).await.status, Status::Downloading);
+    assert_eq!(env.job(&j1.id).await.status, Status::Queued);
+    assert_eq!(env.fake.active_gids().len(), 1);
+    assert!(!closed.open_now);
+}
+
+#[tokio::test]
+async fn magnet_accepts_uppercase_and_survives_followed_by_handoff() {
+    use ariawebui::aria2::gateway::DlStatus;
+    let env = TestEnv::new(None).await;
+    let (st, v) = env
+        .create_uri_full(json!({
+            "kind": "magnet",
+            "uris": ["MAGNET:?xt=urn:btih:abcdef0123456789"]
+        }))
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let job: Job = serde_json::from_value(v).unwrap();
+
+    env.dispatch().await;
+    let meta_gid = env.db_job(&job.id).await.aria2_gid.expect("metadata gid");
+    env.fake.set_followed_by(&meta_gid, "followed-torrent");
+
+    // Target is not visible yet: keep the metadata GID and do not fail/requeue.
+    env.poll().await;
+    let pending = env.job(&job.id).await;
+    assert_eq!(pending.status, Status::Downloading);
+    assert_eq!(
+        env.db_job(&job.id).await.aria2_gid.as_deref(),
+        Some(meta_gid.as_str())
+    );
+
+    // Once aria2 exposes the followed download, the job adopts its GID/progress.
+    let target: DlStatus = serde_json::from_value(json!({
+        "gid": "followed-torrent",
+        "status": "active",
+        "totalLength": "1000",
+        "completedLength": "250",
+        "downloadSpeed": "50",
+        "connections": "2",
+        "files": [{"path": "/downloads/movie.mkv"}]
+    }))
+    .unwrap();
+    env.fake.add_dl(target);
+    env.poll().await;
+    let moved = env.job(&job.id).await;
+    assert_eq!(moved.status, Status::Downloading);
+    assert_eq!(moved.total_length, 1000);
+    assert_eq!(moved.completed_length, 250);
+    assert_eq!(
+        env.db_job(&job.id).await.aria2_gid.as_deref(),
+        Some("followed-torrent")
+    );
+
+    // Completion clears the tracked GID.
+    env.fake.complete("followed-torrent", 1000);
+    env.poll().await;
+    let done = env.job(&job.id).await;
+    assert_eq!(done.status, Status::Completed);
+    assert_eq!(done.completed_length, 1000);
+    assert_eq!(env.db_job(&job.id).await.aria2_gid, None);
+
+    // A stopped metadata entry with followedBy also resolves to its active target.
+    let (st, v) = env
+        .create_uri_full(json!({
+            "kind": "magnet",
+            "uris": ["magnet:?xt=urn:btih:fedcba9876543210"]
+        }))
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let job2: Job = serde_json::from_value(v).unwrap();
+    env.dispatch().await;
+    let meta_gid2 = env
+        .db_job(&job2.id)
+        .await
+        .aria2_gid
+        .expect("second metadata gid");
+    {
+        let mut st = env.fake.inner.lock().unwrap();
+        let mut meta = st.active.remove(&meta_gid2).expect("metadata active");
+        meta.status = Some("complete".into());
+        meta.followed_by = Some("torrent-two".into());
+        st.stopped.push(meta);
+        st.active.insert(
+            "torrent-two".into(),
+            serde_json::from_value(json!({
+                "gid": "torrent-two",
+                "status": "active",
+                "totalLength": "500",
+                "completedLength": "10",
+                "downloadSpeed": "10",
+                "files": [{"path": "/downloads/two.bin"}]
+            }))
+            .unwrap(),
+        );
+    }
+    env.poll().await;
+    let second = env.job(&job2.id).await;
+    assert_eq!(second.status, Status::Downloading);
+    assert_eq!(second.total_length, 500);
+    assert_eq!(
+        env.db_job(&job2.id).await.aria2_gid.as_deref(),
+        Some("torrent-two")
+    );
 }

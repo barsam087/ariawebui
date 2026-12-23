@@ -555,6 +555,30 @@ curl -N localhost:8080/api/events        # watch snapshot/jobs/stats frames
 
 ---
 
+### Phase 13 — Per-job queue control, reordering, stopped-by-default queues, magnet fixes
+
+**Branch:** `feat/queue-controls-magnet-fixes`
+
+**Goal:** individual downloads in a queue can be started/stopped independently of the queue's stopped state and schedule, jobs and queues are rearrangeable from the UI, queues start stopped by default, and magnet/metadata downloads reliably resolve to the followed torrent GID.
+
+- [x] Migration v3 (`PRAGMA user_version = 3`): `jobs.manual_start INTEGER NOT NULL DEFAULT 0`; pause all existing queues (`UPDATE queues SET paused = 1`). Fresh v1→v3 and v2→v3 upgrades idempotent; `db.rs` tests cover both.
+- [x] Queue defaults: new queues are created `paused: true` (`openNow: false`), and the seeded `default` queue is paused on fresh databases. `POST /api/queues/{id}/resume` is required before automatic dispatch starts queued work. Global `settings.queuePaused` remains a separate hard gate.
+- [x] Per-job manual override: `POST /api/jobs/{id}/start-now` and `POST /api/jobs/{id}/resume` set `manual_start = 1` (internal column). Dispatcher considers `manual_start` queued jobs in a paused/closed queue provided the global queue is not paused and global + per-queue caps allow it; submitting/unpausing consumes the flag. Pausing a single downloading job never touches the queue; resuming/starting one job works while its queue is paused/closed. Clear `manual_start` on retry/cancel/terminal transitions. Expose no new API field (internal scheduling state).
+- [x] Queue-item reordering UI: queued jobs get visible up/down controls in the row actions (in addition to the details panel), calling `PUT /api/queues/{id}/order` with the active queue's full queued-id permutation; optimistic pending state + error toast.
+- [x] Sidebar queue reordering: drag-and-drop reorder on sidebar queue rows plus accessible up/down controls, calling `PUT /api/queues/order` with all queue ids. QueueManager keeps its existing move controls.
+- [x] Magnet fixes:
+  - Poller `resolve`/`FollowedPending` must **not** replace the job's tracked GID with an unresolved followed GID (that caused the next tick to treat the job as missing and fail it). Keep polling the metadata GID until `followedBy` target is visible.
+  - Resolve `followedBy` from stopped metadata entries too; use `tellStatus` for waiting/stopped targets.
+  - `reconcile` only advances the tracked GID when the followed target exists in the snapshot; never requeue a job whose metadata GID is present but whose followed target is not visible yet.
+  - Terminal poll transitions clear `aria2_gid`; magnet validation accepts case-insensitive `magnet:?` with a non-empty query.
+- [x] Tests: migration v1/v2→v3; queues created paused; per-job start while queue paused/closed starts only that job and respects caps; queue-job reorder API; sidebar/queue reorder API; FakeAria2 magnet metadata→followed-GID tests (pending followed target does not fail; stopped metadata `followedBy` resolves); `reconcile` followedBy pending/target tests.
+- [x] Docs: update `README.md` §7/§8.2/UI notes, `PLAN.md` traps/commit sequence, `USAGE.md`, and `AGENTS.md` for v3, stopped-by-default queues, manual job starts, and magnet resolution.
+- [x] Verification: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`; frontend `npx tsc --noEmit` + `npm run build`; Docker image build + compose health smoke (`docker compose up --build -d`, healthcheck, size gate, bundle gate). Real-aria2 magnet/restart walkthrough where network/fixture allows.
+
+**Gate 13:** fresh DB has only a stopped Default queue; creating a queue leaves it stopped until resumed; starting one job in a stopped queue downloads that job only; queued jobs and sidebar queues reorder successfully; magnet job survives metadata→torrent GID handoff (and restart during handoff) without failing; all backend/frontend gates and Docker smoke pass.
+
+---
+
 ## 3. Trap list (check before every commit)
 
 1. **Lock across await** â€” the #1 source of deadlocks and 1 s stalls. Search for `.lock()` and check the next 10 lines.
@@ -575,6 +599,9 @@ curl -N localhost:8080/api/events        # watch snapshot/jobs/stats frames
 16. **New background tasks** — queue-window and bandwidth watchers sleep until the next boundary and wake on `Notify`; no 1 s polling, no `setInterval` in the UI. Window boundaries use the scheduler's DST rule and the start-day mask for wrapped windows.
 17. **Queue stats/SSE** — queue stats and `openNow` change with job state and wall-clock boundaries; emit `queues` only when the computed list changes, or the idle stream stops being silent and the UI thrashes.
 18. **Queue windows don't pause** — closing a window stops new starts; running downloads finish. Do not force-pause on window close (breaks partial-download resume expectations).
+19. **Manual job starts** — `manual_start` lets one queued job start in a paused/closed queue; global `queuePaused` still wins and per-queue/global caps still apply. Consume the flag when dispatch submits/unpauses the job so a later queue pause doesn't auto-start it again.
+20. **Stopped by default** — queues are created paused and migration v3 pauses existing queues. Integration tests/fixtures must resume a queue explicitly before expecting automatic dispatch.
+21. **Magnet GID handoff** — never overwrite the tracked metadata GID with a `followedBy` target that is not visible yet; aria2's metadata entry remains the stable handle. Check both active/waiting and stopped metadata entries when resolving `followedBy`, and don't mark such a job complete/failed/requeued from the metadata entry alone.
 
 ---
 
@@ -593,3 +620,4 @@ curl -N localhost:8080/api/events        # watch snapshot/jobs/stats frames
 11. `phase 10: time-of-day bandwidth rules, effective-limit applier`
 12. `phase 11: frontend queue switcher/management and bandwidth rules UI`
 13. `phase 12: docs, v1-to-v2 migration verification, final budgets`
+14. `phase 13: per-job queue override, reordering, stopped-by-default queues, magnet fixes`

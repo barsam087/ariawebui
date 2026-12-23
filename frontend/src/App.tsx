@@ -44,7 +44,7 @@ function QueueStatusPill({ queue }: { queue: Queue }) {
     return (
       <span className="badge border-signal/30 bg-signal/10 text-signal">
         <PauseCircle className="h-3 w-3" aria-hidden="true" />
-        Paused
+        Stopped
       </span>
     );
   }
@@ -74,6 +74,7 @@ function Shell() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [queuePending, setQueuePending] = useState(false);
   const [globalPending, setGlobalPending] = useState(false);
+  const [reorderingQueues, setReorderingQueues] = useState(false);
 
   const orderedQueues = useMemo(
     () => [...queues].sort((a, b) => a.position - b.position || a.id.localeCompare(b.id)),
@@ -113,7 +114,12 @@ function Shell() {
     setQueuePending(true);
     try {
       await (stopping ? api.pauseQueueById(activeQueue.id) : api.resumeQueueById(activeQueue.id));
-      push(stopping ? `“${activeQueue.name}” stopped — no new downloads start.` : `“${activeQueue.name}” started.`, 'success');
+      push(
+        stopping
+          ? `“${activeQueue.name}” stopped — queued downloads wait unless started individually.`
+          : `“${activeQueue.name}” started — queued downloads can now start.`,
+        'success',
+      );
     } catch (err) {
       const message = err instanceof ApiError ? err.message : 'Network error';
       push(`${stopping ? 'Stop' : 'Start'} queue failed: ${message}`, 'error');
@@ -122,6 +128,23 @@ function Shell() {
       setQueuePending(false);
     }
   }, [activeQueue, queuePending, push, refresh]);
+
+  const reorderQueues = useCallback(
+    async (ids: string[]) => {
+      if (reorderingQueues) return;
+      setReorderingQueues(true);
+      try {
+        await api.reorderQueues(ids);
+      } catch (err) {
+        const message = err instanceof ApiError ? err.message : 'Network error';
+        push(`Reorder queues failed: ${message}`, 'error');
+        if (!(err instanceof ApiError && err.status === 401)) void refresh();
+      } finally {
+        setReorderingQueues(false);
+      }
+    },
+    [reorderingQueues, push, refresh],
+  );
 
   const resumeGlobalQueue = useCallback(async () => {
     if (globalPending) return;
@@ -156,6 +179,8 @@ function Shell() {
         onAddQueue={() => setDialog('queues')}
         onOpenSettings={() => setDialog('settings')}
         onLogout={() => void logout()}
+        onReorderQueues={(ids) => void reorderQueues(ids)}
+        reorderingQueues={reorderingQueues}
       />
 
       <div className="flex min-h-screen min-w-0 flex-col xl:pl-64">
@@ -222,7 +247,7 @@ function Shell() {
         </header>
 
         <main className="mx-auto w-full max-w-[1560px] flex-1 px-4 py-5 sm:px-5 lg:px-6">
-          {(!connected || overview.queuePaused) && (
+          {(!connected || overview.queuePaused || activeQueueIsPaused) && (
             <div className="mb-4 space-y-2.5">
               {!connected && (
                 <div
@@ -261,6 +286,19 @@ function Shell() {
                     )}
                     {globalPending ? 'Resuming…' : 'Resume all'}
                   </button>
+                </div>
+              )}
+              {activeQueueIsPaused && activeQueue && (
+                <div
+                  role="status"
+                  className="flex items-start gap-3 rounded-xl border border-line-strong bg-white/[0.03] px-4 py-3 text-[13px] leading-5 text-ink-2"
+                >
+                  <PauseCircle className="mt-0.5 h-4 w-4 shrink-0 text-signal" aria-hidden="true" />
+                  <span>
+                    <strong className="font-semibold text-ink">“{activeQueue.name}” is stopped.</strong> Queued
+                    downloads wait until you start the queue, but you can still run any single download
+                    with its play button — it only occupies a slot while running.
+                  </span>
                 </div>
               )}
             </div>

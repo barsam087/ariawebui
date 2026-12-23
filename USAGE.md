@@ -150,23 +150,26 @@ enable-dht=true
   state, the queue list in dispatch order with per-queue activity counts, a `+`
   button to open the queue manager, and **Settings** / **Logout** at the bottom.
   Clicking a queue makes it the *active queue*; the table shows only that
-  queue's downloads and the add form pre-selects it. A running queue
-  (`not paused` and inside its window) shows a spinner, a paused queue a pause
-  glyph, and a queue outside its window a clock. On narrow screens the sidebar
-  opens from the menu button.
+  queue's downloads and the add form pre-selects it. Drag a queue row or use
+  its ↑/↓ buttons to change dispatch order. A running queue (`not paused` and
+  inside its window) shows a spinner, a stopped queue a stop glyph, and a queue
+  outside its window a clock. On narrow screens the sidebar opens from the menu
+  button.
 - **Top bar**: active queue name and status, **Start queue / Stop queue** to
-  pause or resume the active queue, and **Add download**. A banner offers
-  **Resume all** when the global queue pause is on and warns when live updates
-  disconnect.
+  start or stop the active queue, and **Add download**. A banner offers
+  **Resume all** when the global queue pause is on, explains that individual
+  downloads can still be started while the active queue is stopped, and warns
+  when live updates disconnect.
 - **Downloads table**: columns Type, Filename, Progress, Source, Download
   speed, Upload speed, Queue and Actions. Type distinguishes Magnet, Direct,
   Torrent and Metalink. **Start** resumes paused jobs, starts queued/scheduled
-  jobs now, and retries failed/canceled jobs; **Stop** pauses downloading jobs
-  and cancels queued/scheduled ones; **Delete** asks for confirmation and can
-  also remove files from disk. The chevron expands a details row with full
-  source links, folder, done/total, ETA, connections, error text, schedule
-  countdown + inline edit, queued reorder ↑/↓ inside the queue, and move to
-  another queue.
+  jobs now (even when their queue is stopped or outside its window), and
+  retries failed/canceled jobs; **Stop** pauses downloading jobs and cancels
+  queued/scheduled ones; queued jobs also have visible ↑/↓ reorder buttons in
+  the Actions column; **Delete** asks for confirmation and can also remove
+  files from disk. The chevron expands a details row with full source links,
+  folder, done/total, ETA, connections, error text, schedule countdown + inline
+  edit, queued reorder ↑/↓ inside the queue, and move to another queue.
 - **Reordering columns**: drag a column header onto another header, or open
   **Columns** and use the left/right buttons (touch/keyboard friendly). Use
   **Reset** to restore the default order. The order is saved in the
@@ -195,15 +198,22 @@ enable-dht=true
 
 - Every job belongs to a queue; the built-in **Default** queue (id `default`)
   always exists, can be renamed, and cannot be deleted. Create additional queues
-  with the `+` button in the sidebar (or **Manage queues**).
-- Queues are dispatched top to bottom in the order shown in the queue dialog
-  (↑/↓). Each queue can set a **concurrent limit**; **Use global** inherits the
-  Settings `maxConcurrent`. The lower per-queue cap applies, and the global cap
-  always wins across all queues.
-- **Pause/Resume** on a queue (or the **Start queue / Stop queue** button in the
-  top bar) stops new starts in that queue only; downloads already running
-  continue. A paused queue's queued jobs stay put. The global queue pause halts
-  new starts in every queue; use **Resume all** on the banner to clear it.
+  with the `+` button in the sidebar (or **Manage queues**). **Queues start
+  stopped**, including new queues and the Default queue on a fresh database:
+  nothing starts automatically until you press **Start queue**.
+- Queues are dispatched top to bottom in the order shown in the sidebar and
+  queue dialog. Drag sidebar rows or use the ↑/↓ buttons (or the dialog's
+  arrows) to reorder. Each queue can set a **concurrent limit**; **Use global**
+  inherits the Settings `maxConcurrent`. The lower per-queue cap applies, and
+  the global cap always wins across all queues.
+- **Start/Stop** on a queue (or the **Start queue / Stop queue** button in the
+  top bar) controls automatic starts in that queue only; downloads already
+  running continue. A stopped queue's queued jobs stay put, but any individual
+  job can still be run with its own **Start** (play) button — it may run even
+  while the queue is stopped or outside its window, subject to the queue cap,
+  global concurrency limit, and global queue pause. The global queue pause
+  halts every start (including individual starts); use **Resume all** on the
+  banner to clear it.
 - A queue can have a recurring **open window**: start/end times (exclusive end;
   the range may cross midnight, e.g. `22:00`–`02:00`), day checkboxes, and an
   IANA timezone. Day lists apply to the start day for windows that cross
@@ -255,11 +265,13 @@ enable-dht=true
 
 ## 6. Container internals (what to expect)
 
-- **Upgrading from schema v1:** on first boot the app automatically migrates
-  `/config/app.db` to schema v2 (adds `queues` + `speed_rules`, seeds the
-  Default queue, and moves every existing job into it). The migration is
-  idempotent and safe to restart after. Back up `./config` before upgrading —
-  downgrading to an older image is not supported once migrated.
+- **Upgrading from schema v1/v2:** on first boot the app automatically migrates
+  `/config/app.db` to schema v3 (adds `queues` + `speed_rules`, seeds the
+  Default queue, moves every existing job into it, adds internal
+  `jobs.manual_start`, and pauses all existing queues so nothing starts
+  unexpectedly). The migration is idempotent and safe to restart after. Back up
+  `./config` before upgrading — downgrading to an older image is not supported
+  once migrated.
 - PID 1 is `tini`, which forwards signals and reaps zombies; the app is a child.
 - `ariawebui serve` starts, opens/migrates SQLite, ensures the RPC secret, spawns
   `aria2c` with fixed safe flags (RPC on loopback, `--continue=true`,
@@ -295,8 +307,8 @@ All responses are JSON unless noted. Errors use
 | `POST /api/jobs` | Create URI/magnet job (`application/json`) or `.torrent`/`.metalink` upload (`multipart/form-data`). Accepts optional `queueId` (default `default`; unknown → 400). |
 | `PATCH /api/jobs/{id}` | Edit queued/scheduled job: `dir`, `options`, `scheduledAt`, `repeat`, `timezone`, `queueId` (queue changes only while scheduled/queued); explicit `null` clears where allowed. |
 | `DELETE /api/jobs/{id}[?deleteFiles=true]` | Remove a job; optionally delete its files under `/downloads`. |
-| `POST /api/jobs/{id}/pause\|resume\|cancel\|retry\|start-now` | Job actions (body `{}`). |
-| `GET/POST /api/queues` | List queues ordered by `position, id` / create `{name, maxConcurrent?, schedule?}` (`201`; duplicate name → `409`). |
+| `POST /api/jobs/{id}/pause\|resume\|cancel\|retry\|start-now` | Job actions (body `{}`). `start-now`/`resume` run that one job even while its queue is stopped/closed, subject to caps and the global pause. |
+| `GET/POST /api/queues` | List queues ordered by `position, id` / create `{name, maxConcurrent?, schedule?}` (`201`; duplicate name → `409`); new queues are created stopped (`paused: true`). |
 | `PATCH/DELETE /api/queues/{id}` | Patch `name` / `maxConcurrent` (`null` = inherit global) / `schedule` (`null` clears). Delete requires `?moveTo=<queueId>` while non-empty; Default queue → `409`. |
 | `POST /api/queues/{id}/pause\|resume` | Per-queue pause flag (body `{}`); running downloads keep going. |
 | `PUT /api/queues/order` | `{"ids":[...]}` — permutation of all queue ids, rewrites dispatch order. |
@@ -359,7 +371,7 @@ curl -i -b cookies.txt -X POST -H 'Content-Type: application/json' \
 | `permission denied` creating `app.db` or downloads | Bind mounts must be writable by uid 1000: `sudo chown -R 1000:1000 ./config ./downloads`, or use named volumes. |
 | UI loads but "aria2 offline" | Another process on the host/network namespace is using `ARIA2_RPC_PORT` (default 6800) inside the container (rare); check logs for `aria2c exited unexpectedly`. The supervisor retries with backoff. |
 | 401 on every request after restart | With `APP_PASSWORD` set, sessions are in-memory: simply log in again. |
-| A scheduled job did not start at the exact second | It becomes `queued` on time, but downloads start only when its queue is open (not paused and inside any schedule window), the queue cap and global concurrency have a free slot, and the global queue is not paused. |
+| A scheduled job did not start at the exact second | It becomes `queued` on time, but automatic starts require an open queue (started and inside any schedule window), free queue/global slots, and the global queue not paused. New queues start stopped: press **Start queue**, or press **Start** on that individual job to run it anyway. |
 | Torrent shows no peers | Outbound peer traffic works without extra config; uncomment the BT port lines in `docker-compose.yml` for inbound peers and set `listen-port`/`dht-listen-port` in `/config/aria2.conf`. |
 | Failed download | Expand the row for aria2's `errorCode` and `errorMessage`; fix the source (e.g. 404/dead URL) and press **Start** (Retry). |
 | Forgot password | Edit `APP_PASSWORD` in `docker-compose.yml` (or unset it) and `docker compose up -d`. |
@@ -378,9 +390,10 @@ curl -i -b cookies.txt -X POST -H 'Content-Type: application/json' \
   app's dispatcher. Queue order, per-queue order, and slots are owned by the
   app, not aria2. The global cap always wins over per-queue caps.
 - **Queue windows don't pause running downloads**: closing a queue's window
-  stops new starts in that queue only; downloads already running continue to
-  completion. Pausing a queue behaves the same way. Use the per-job Pause action
-  or global queue pause when you want to stop starts everywhere.
+  stops automatic new starts in that queue only; downloads already running
+  continue to completion. Stopping a queue behaves the same way. Individual
+  jobs can still be started with their own play button (unless the global queue
+  pause is on), and the per-job Pause action stops one running download.
 - **Bandwidth rules are aria2 global limits**: rules apply to the aria2 process
   as a whole (like Settings limits), not per queue. Per-job `maxDownloadLimit`
   still applies on top and aria2 uses the lower value. Rules never modify
@@ -399,8 +412,10 @@ curl -i -b cookies.txt -X POST -H 'Content-Type: application/json' \
   transfer. Completed/failed/canceled history, queued jobs, and scheduled jobs
   survive exactly.
 - **Torrent/magnet completion**: torrent and magnet jobs are handled through the
-  same job model; metadata GIDs are followed to the real download GID. Automated
-  tests exercise real aria2 for HTTP downloads; full swarm downloads depend on
+  same job model; the metadata GID stays tracked until aria2 exposes the real
+  `followedBy` download GID (active, waiting, or stopped), then the job follows
+  it to completion. Magnet links are matched case-insensitively. Automated tests
+  exercise real aria2 for HTTP downloads; full swarm downloads depend on
   tracker/peer availability and are best verified manually.
 - **Uploads** (`.torrent`/`.metalink`) are limited to 10 MB each and stored under
   generated names in `/config/uploads`. A metalink that lists more than one file

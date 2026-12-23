@@ -103,7 +103,7 @@ export function jobDisplayName(job: {
   if (job.kind === 'metalink') return 'Fetching metalink metadata…';
   const first = job.uris?.[0];
   if (first) {
-    if (first.startsWith('magnet:')) {
+    if (first.toLowerCase().startsWith('magnet:')) {
       const m = /[?&]dn=([^&]+)/.exec(first);
       if (m) {
         try {

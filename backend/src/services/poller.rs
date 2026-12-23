@@ -93,24 +93,10 @@ pub async fn poll_once(state: &Arc<AppState>) {
                 let ng = d.gid().map(|s| s.to_string()).filter(|g| g != &gid);
                 (*d, ng)
             }
-            Resolved::FollowedPending(fb) => {
-                // Metadata download resolved to the real torrent GID, but the torrent
-                // entry is not visible yet. Track the followed GID and keep waiting.
-                if let Ok(db) = lock_db(&state.db)
-                    && let Ok(Some(mut j)) = db::get_job(&db, &job.id)
-                    && j.aria2_gid.as_deref() != Some(fb.as_str())
-                {
-                    j.aria2_gid = Some(fb.clone());
-                    j.updated_at = now;
-                    if db::update_job(&db, &j).is_ok() {
-                        if let Ok(mut live) = state.live.lock()
-                            && let Some(v) = live.remove(&gid)
-                        {
-                            live.insert(fb.clone(), v);
-                        }
-                        state.emit_job(&j);
-                    }
-                }
+            Resolved::FollowedPending(_fb) => {
+                // Metadata resolved to a followed GID that aria2 has not exposed yet.
+                // Keep the metadata GID as the stable handle and retry next tick;
+                // replacing it now would make the next poll treat the job as missing.
                 continue;
             }
             Resolved::Missing => {
@@ -188,6 +174,8 @@ pub async fn poll_once(state: &Arc<AppState>) {
                     apply_dl_progress(j, &dl, now);
                     j.status = Status::Completed;
                     j.aria2_status = Some("complete".into());
+                    j.aria2_gid = None;
+                    j.manual_start = false;
                     let total = dl.total_length();
                     if total > 0 {
                         j.total_length = total;
@@ -209,6 +197,8 @@ pub async fn poll_once(state: &Arc<AppState>) {
                     apply_dl_progress(j, &dl, now);
                     j.status = Status::Failed;
                     j.aria2_status = Some("error".into());
+                    j.aria2_gid = None;
+                    j.manual_start = false;
                     j.error_code = dl.error_code_i64();
                     j.error_message = Some(
                         dl.error_message
@@ -229,6 +219,7 @@ pub async fn poll_once(state: &Arc<AppState>) {
                     j.status = Status::Canceled;
                     j.aria2_status = Some("removed".into());
                     j.aria2_gid = None;
+                    j.manual_start = false;
                     j.finished_at = Some(now);
                     j.updated_at = now;
                 });
@@ -323,6 +314,8 @@ fn mark_missing(state: &Arc<AppState>, id: &str, gid: &str, now: i64) -> bool {
         }
         j.status = Status::Failed;
         j.aria2_status = Some("missing".into());
+        j.aria2_gid = None;
+        j.manual_start = false;
         j.error_message = Some("download disappeared from aria2".into());
         j.finished_at = Some(now);
         j.updated_at = now;

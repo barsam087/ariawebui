@@ -81,6 +81,10 @@ async fn start_fixture() -> Fixture {
     let conn = Connection::open(config_dir.join("app.db")).expect("open db");
     db::migrate(&conn).expect("migrate");
     db::seed_settings(&conn, 3).expect("seed settings");
+    // Queues start stopped by default; these service-level tests exercise
+    // automatic dispatch, so resume the default queue explicitly.
+    conn.execute("UPDATE queues SET paused = 0 WHERE id = 'default'", [])
+        .expect("resume default queue");
     let mut config = Config::for_test(config_dir, download_dir, rpc_port);
     config.rpc_secret = Some(secret.into());
     config.poll_interval_ms = 25;
@@ -187,8 +191,8 @@ async fn real_aria2_add_complete_file_and_record_404() {
     assert!(done.started_at.is_some());
     assert!(done.finished_at.is_some());
     assert!(
-        done.aria2_gid.is_some(),
-        "completed jobs keep aria2_gid so delete can call removeDownloadResult"
+        done.aria2_gid.is_none(),
+        "terminal poll transitions clear aria2_gid"
     );
     let file = fx
         .state

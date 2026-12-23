@@ -115,7 +115,7 @@
 | Task | Wakes on | Does |
 |------|----------|------|
 | **scheduler** | `sleep_until(next_scheduled_at)` or `schedule_notify` (create/edit/delete/start-now) | Moves due `scheduled` jobs → `queued`; advances/creates repeat occurrences; notifies dispatcher. |
-| **dispatcher** | `dispatch_notify` (any job/slot/queue change, scheduler fire, poller completion) or `sleep_until(next queue-window boundary)` when a closed queue has queued work | Walk queues in `position` order; for each open, non-paused queue with free per-queue cap (`queue.maxConcurrent ?? settings.maxConcurrent`) and while global active < `maxConcurrent`: take next `queued` job in that queue → `addUri`/`addTorrent`/`addMetalink` or `unpause` → save GID, status `downloading`; then notify poller. |
+| **dispatcher** | `dispatch_notify` (any job/slot/queue change, scheduler fire, poller completion) or `sleep_until(next queue-window boundary)` when a closed queue has queued work | Walk queues in `position` order; while the global queue is not paused and global active < `maxConcurrent`, for each queue with free per-queue cap (`queue.maxConcurrent ?? settings.maxConcurrent`): open, non-paused queues take the next `queued` job; paused/closed queues take only `queued` jobs explicitly marked `manual_start` by the user. Submit → save GID, status `downloading`; then notify poller. |
 | **bandwidth** | `bandwidth_notify` (settings/rule mutation) or `sleep_until(next speed-rule boundary)`; otherwise parked | Compute `effective_limits(now, rules, fallback)` (first enabled matching rule by `position`) and call `changeGlobalOption` only when the effective download/upload pair changed. |
 | **poller** | 1 s `interval` **only while** >=1 job is `downloading` (or just submitted and awaiting its first GID/metadata resolution); otherwise parked on a `Notify` from dispatcher/API | `tellActive` (with `keys`) -> reconcile progress/status -> on GID disappearance `tellStatus(gid)` for final state -> DB writes only on change -> broadcast deltas -> when active count drops, notify dispatcher. When nothing is downloading it exits/cancels its interval. |
 | **SSE handler** | client connects | Send full snapshot (jobs + overview + queues from DB), then forward broadcast events; keepalive comment every 15 s. On `Lagged`, send `resync`. |
@@ -198,7 +198,7 @@ aria2c --enable-rpc=true
 - **`addUri(uris, options)`**: `uris` is an array of mirrors for one file; multiple separate jobs = multiple calls. Per-download options: `dir` (absolute, must be under `/downloads`), `out` (filename), `max-download-limit`, `header`, `referer`, `user-agent`, `split`, `max-connection-per-server`, `seed-time`, `select-file`.
 - **`addTorrent(base64, uris?, options?)`**: uploads are persisted under `/config/uploads/<job_id>.torrent` so retries and restart re-submission work. Same for `.metalink` → `/config/uploads/<job_id>.metalink`.
 - **`changeGlobalOption`** only accepts a subset of options and **does not persist** across aria2 restarts. Keep settings in our DB and re-apply them on every boot.
-- **`followedBy` (magnet / Metalink → torrent):** a magnet first produces a *metadata* download with its own GID; when metadata resolves, that entry gets `followedBy: <real torrent GID>` and the real download starts automatically. Our job should track the followed GID: if a tracked GID shows `followedBy`, replace the job's `aria2_gid` with it. Never create a separate job for metadata downloads or entries whose `belongsTo` points at another GID.
+- **`followedBy` (magnet / Metalink → torrent):** a magnet first produces a *metadata* download with its own GID; when metadata resolves, that entry gets `followedBy: <real torrent GID>` and the real download starts automatically. Our job tracks the followed GID once that target is visible in aria2 (active, waiting, or stopped entries); while it is not visible yet, keep polling the metadata GID and never overwrite `aria2_gid` with the unresolved target. Resolve `belongsTo` children when needed, never create a separate job for metadata downloads or entries whose `belongsTo` points at another GID, and clear `aria2_gid` on terminal transitions/removal.
 - **Completion semantics for torrents:** with `--seed-time=0` (our default), a torrent finishes immediately after download and reports `complete`. If seeding is enabled (`seed-time > 0` or `seed-ratio`), `active` + `seeder=yes` means done downloading but still seeding — decide how that counts against `maxConcurrent` (default `seedTime=0` sidesteps this; if seeding is on, count seeding jobs as occupying a slot, or document the exception).
 - **Resuming partial downloads:** `--continue=true` makes re-adding the same URI resume from the `.aria2` control file. Torrents resume via `--bt-save-metadata=true` + control files.
 - **`errorCode`** values worth surfacing nicely: 2 timeout, 3 resource not found, 6 network problem, 13 file already exists, 22 HTTP response unexpected, 24 HTTP auth failed, 32 checksum failed. Store `errorCode` + `errorMessage` on the job and show both.
@@ -221,6 +221,7 @@ CREATE TABLE jobs (
   options          TEXT NOT NULL DEFAULT '{}',-- JSON: per-download aria2 options (out, headers, limits…)
   status           TEXT NOT NULL,             -- scheduled | queued | downloading | paused | completed | failed | canceled
   position         INTEGER NOT NULL,          -- order within queued/scheduled lists (lower = earlier)
+  manual_start     INTEGER NOT NULL DEFAULT 0, -- internal: queued job may start despite paused/closed queue
   scheduled_at     INTEGER,                   -- UTC epoch seconds; set while status='scheduled'
   repeat_rule      TEXT,                      -- NULL | 'daily' | 'weekly' (same local wall-clock time)
   timezone         TEXT NOT NULL DEFAULT 'UTC', -- IANA name from browser, e.g. 'Europe/Berlin' (for repeat calc)
@@ -247,11 +248,13 @@ CREATE TABLE settings (
 
 -- Schema v2 (PRAGMA user_version = 2): migration adds these tables plus
 -- jobs.queue_id, seeds the built-in 'default' queue, and backfills old jobs.
+-- Schema v3 (PRAGMA user_version = 3): adds jobs.manual_start and pauses all
+-- existing queues; fresh databases seed the default queue paused.
 CREATE TABLE queues (
   id TEXT PRIMARY KEY,                     -- 'default' or uuid-v4
   name TEXT NOT NULL,                      -- unique case-insensitively, trimmed, 1..64 chars
   position INTEGER NOT NULL,               -- dispatch order across queues
-  paused INTEGER NOT NULL DEFAULT 0,
+  paused INTEGER NOT NULL DEFAULT 1,       -- queues are stopped until explicitly started
   max_concurrent INTEGER,                  -- NULL = settings.maxConcurrent
   schedule_start INTEGER,                  -- minute of day 0..1440; NULL = always open
   schedule_end INTEGER,                    -- minute of day 0..1440, exclusive; may wrap
@@ -278,7 +281,7 @@ CREATE TABLE speed_rules (
 );
 ```
 
-- **Migration v2** runs automatically on boot in `db.rs::migrate`: v1 databases are upgraded in place and idempotently — the `default` queue is created, every existing job is backfilled to `queue_id = 'default'`, and `PRAGMA user_version` becomes `2`. Back up `config/` before upgrading.
+- **Migration v2/v3** runs automatically on boot in `db.rs::migrate`: v1 databases are upgraded in place and idempotently (the `default` queue is created and every existing job is backfilled to `queue_id = 'default'`); v3 adds `jobs.manual_start` and pauses all existing queues, and fresh databases seed the `default` queue paused. New queues are created paused. `PRAGMA user_version` becomes `3`. Back up `config/` before upgrading.
 - **Uploads** live in `/config/uploads/`; **downloads** in `/downloads` (never store download data in SQLite).
 - `source_file` + `source` + `options` must contain everything needed to **re-submit** a job after a crash.
 - `dir` subdirectory is optional; resolve to `/downloads/<dir>` and reject `..`, absolute paths, or anything escaping `/downloads`.
@@ -306,19 +309,21 @@ CREATE TABLE speed_rules (
 ```
 
 - **Active count** = jobs with `status='downloading'` **plus** `queued` jobs that still hold a paused GID (they already exist in aria2 and become active on unpause). Paused jobs don't count. aria2's own `--max-concurrent-downloads` is 64 so the app dispatcher is the only real limit.
-- **`queuePaused` global toggle** (settings): dispatcher stops promoting `queued` jobs; already-downloading jobs continue.
+- **Queue stopped/paused** is the per-queue default: new queues and the seeded `default` queue start stopped. Queues only promote their `queued` jobs automatically after `POST /api/queues/{id}/resume` and while inside their window.
+- **`queuePaused` global toggle** (settings): dispatcher stops promoting every `queued` job, including manual starts; already-downloading jobs continue.
 - **Pause frees the slot**, so another queued job may start. Intentional.
-- **`start-now`** on a `scheduled`/`queued` job: clear `scheduled_at`, move to the front of the queue, status `queued`, notify dispatcher.
+- **`start-now`** on a `scheduled`/`queued` job: clear `scheduled_at`, move to the front of the queue, set internal `manual_start`, status `queued`, notify dispatcher. A queued job with `manual_start` may start even if its queue is stopped or closed, provided the global queue pause is off and global/per-queue caps allow it; the flag is consumed on dispatch/unpause and cleared on pause/cancel/retry/requeue/move/terminal transitions.
+- **`resume`** on a paused job starts that one job directly (unpause) or re-queues it with `manual_start` when no slot is free, using the same manual override rules; it does not resume the queue.
 - **Retry** re-submits from `source`/`source_file`; never reuse the failed GID.
 
 ### Queue ordering
 
-- Named queues (`queues` table, JSON `Queue`) are dispatched in `position` order. The built-in queue has id `default`; it can be renamed but never deleted.
+- Named queues (`queues` table, JSON `Queue`) are dispatched in `position` order. The built-in queue has id `default`; it can be renamed but never deleted. Queues are created stopped (`paused: true`) and the sidebar supports drag-and-drop plus up/down arrow reordering.
 - Each queue has a pause flag, an optional per-queue cap (`maxConcurrent`, null = inherit `settings.maxConcurrent`), and an optional recurring local-time open window (`schedule`: `startMinute`/`endMinute` in 0..1440, exclusive end, may wrap midnight; `days` non-empty subset of 0..6 with 0 = Sunday; valid IANA `timezone`). For wrapped windows the day mask refers to the start day; DST gaps shift forward and ambiguous times pick the earlier instant.
 - Per-queue `position` is an `INTEGER`; reorders go through `PUT /api/queues/{id}/order {ids:[...]}` (or the alias `PUT /api/queue/order` for the default queue), which rewrites the queue's positions inside one transaction. Queue order is rewritten by `PUT /api/queues/order {ids:[...]}` (permutation of all queue ids).
 - New jobs append to the end of their queue's list (max position + 1). "Start now" prepends within its queue. Scheduled jobs become `queued` at the end of their queue when due (due jobs processed in `scheduled_at` order).
 - Moving a job (`PATCH /api/jobs/{id}` with `queueId`, or deleting a queue with `?moveTo=`) appends it to the target queue. `queueId` edits are only allowed on jobs in `scheduled`/`queued`; deleting a non-empty queue requires a valid, different `moveTo` otherwise 409.
-- Dispatcher: global `queuePaused` halts every queue; a queue is open when not paused and inside its window. New starts fill queues in `position` order respecting each queue's cap and the global `maxConcurrent` cap; earlier queues win and the global cap always wins. Closing a window never pauses running downloads — it only blocks new starts.
+- Dispatcher: global `queuePaused` halts every queue; a queue is open when not paused and inside its window. New starts fill queues in `position` order respecting each queue's cap and the global `maxConcurrent` cap; earlier queues win and the global cap always wins. Closing a window never pauses running downloads — it only blocks new starts. Individually started jobs (`manual_start`) bypass only their own queue's stopped/closed state and still respect both caps and the global pause.
 
 ### Scheduling rules (be precise)
 
@@ -334,7 +339,7 @@ CREATE TABLE speed_rules (
 1. Spawn aria2c, wait for RPC.
 2. Snapshot aria2: `tellActive`, all `tellWaiting`, recent `tellStopped`.
 3. For every job in `downloading` / `paused` / (`queued` with a GID):
-   - GID found in aria2 → sync `status`, `aria2_gid` (follow `followedBy`), progress counters.
+   - GID found in aria2 → sync `status`, progress counters, and advance `aria2_gid` through `followedBy`/`belongsTo` only when the target GID is present in the snapshot (active, waiting, or stopped); otherwise leave the metadata GID untouched and retry next poll.
    - GID found in `stopped` → copy final status/error into the job (→ `completed` / `failed`).
    - GID not found anywhere → reset to `queued`, clear `aria2_gid`; dispatcher re-submits (`--continue=true` resumes partial files; torrent re-adds from saved metadata/control files; uploads re-send from `source_file`).
 4. Any `queued` job with a stale GID that isn't in aria2 → clear GID, normal dispatch.
@@ -390,9 +395,9 @@ tests/               — integration tests (real aria2c when available)
 | GET | `/api/jobs?status=…&queueId=…` | list jobs (`active` = scheduled+queued+downloading+paused; `history` = completed+failed+canceled); optional `queueId` filter |
 | POST | `/api/jobs` | create. JSON `{kind: "uri"\|"magnet", uris: [..], dir?, queueId?, options?, scheduledAt?, repeat?, timezone?}` or `multipart/form-data` (`kind=torrent\|metalink`, `file`, optional `dir`, `queueId`, `options` (JSON string), `scheduledAt`, `repeat`, `timezone`). `queueId` defaults to `default`; unknown → 400. Returns created job. |
 | PATCH | `/api/jobs/{id}` | edit any of `scheduledAt`, `repeat`, `timezone`, `dir`, `options`, `queueId` (only while scheduled/queued; 409 otherwise); moving appends to the target queue |
-| POST | `/api/jobs/{id}/pause` \| `resume` \| `cancel` \| `retry` \| `start-now` | state actions per state machine |
+| POST | `/api/jobs/{id}/pause` \| `resume` \| `cancel` \| `retry` \| `start-now` | state actions per state machine; `start-now`/`resume` run that one job even while its queue is stopped/closed, subject to caps and the global pause |
 | DELETE | `/api/jobs/{id}?deleteFiles=false` | remove row + aria2 result; optionally delete files under `/downloads` |
-| GET/POST | `/api/queues` | list queues ordered by `position, id` / create `{name, maxConcurrent?, schedule?}` (201, 409 duplicate name) |
+| GET/POST | `/api/queues` | list queues ordered by `position, id` / create `{name, maxConcurrent?, schedule?}` (201, 409 duplicate name); new queues are created stopped (`paused: true`) |
 | PATCH/DELETE | `/api/queues/{id}` | partial `{name?, maxConcurrent?, schedule?}` (null clears cap/schedule); delete requires `?moveTo=` while non-empty, default protected (409) |
 | POST | `/api/queues/{id}/pause` \| `resume` | per-queue pause flag (running downloads continue) |
 | PUT | `/api/queues/order` | `{ids:[…]}` permutation of all queue ids → rewrites `position` 0..n |
@@ -427,14 +432,14 @@ Re-apply effective settings (including the active speed rule) on boot and after 
 
 SPA: a dark download console with a left sidebar and one main downloads table. Keep it genuinely simple; this is a homelab tool. Icons come from `lucide-react` and styles from Tailwind v4 compiled into the bundle — nothing is fetched from a CDN, so the UI works fully air-gapped.
 
-- **Sidebar (left, full height; off-canvas drawer below `xl`):** AriaWebUI logo, live download/upload speeds and connection state, the queue list in dispatch order with per-queue counts and a `+` ("Manage queues") button, and Settings / Logout at the bottom. Clicking a queue selects it as the *active queue*. A queue shows a spinner when it is running (`!paused && openNow`), a pause glyph when paused, and a clock when outside its window.
-- **Top bar:** active queue name and status pill, a **Start queue / Stop queue** button for the active queue (pause/resume that queue), and **Add download**. Global queue-paused and disconnected banners appear above the table.
-- **Downloads table (active queue only):** columns `Type | Filename | Progress | Source | Download speed | Upload speed | Queue | Actions`. Type distinguishes Magnet, Direct, Torrent and Metalink; Filename shows status and a details toggle; Progress shows a bar + percentage; Source shows the magnet/server link; Queue shows the owning queue; Actions are Start (resume paused, start-now queued/scheduled, retry failed/canceled), Stop (pause downloading, cancel queued/scheduled), Delete (inline confirmation with optional "also delete files") and the details toggle.
+- **Sidebar (left, full height; off-canvas drawer below `xl`):** AriaWebUI logo, live download/upload speeds and connection state, the queue list in dispatch order with per-queue counts, drag-and-drop plus up/down arrow reordering, and a `+` ("Manage queues") button, and Settings / Logout at the bottom. Clicking a queue selects it as the *active queue*. A queue shows a spinner when it is running (`!paused && openNow`), a stop glyph when stopped, and a clock when outside its window.
+- **Top bar:** active queue name and status pill, a **Start queue / Stop queue** button for the active queue (start/stop that queue), and **Add download**. Global queue-paused, active-queue-stopped, and disconnected banners appear above the table; the stopped banner explains that individual jobs can still be started from the table.
+- **Downloads table (active queue only):** columns `Type | Filename | Progress | Source | Download speed | Upload speed | Queue | Actions`. Type distinguishes Magnet, Direct, Torrent and Metalink (magnet detection is case-insensitive); Filename shows status and a details toggle; Progress shows a bar + percentage; Source shows the magnet/server link; Queue shows the owning queue; Actions are Start (resume paused, start-now queued/scheduled, retry failed/canceled — works even when the queue is stopped), Stop (pause downloading, cancel queued/scheduled), Delete (inline confirmation with optional "also delete files"), queued ↑/↓ reorder controls, and the details toggle.
   - Column order is user-changeable: drag table headers, or use the left/right buttons in the **Columns** popover. Order is stored in the `awui_columns` cookie for that browser.
   - The expandable details row under each job preserves the advanced controls: full source links, folder, done/total, ETA, connections, errors, scheduled countdown + inline schedule/timezone/repeat edit, queued reorder ↑/↓ within the selected queue, move to another queue.
 - **Add download dialog:** paste URLs/magnets one per line or upload `.torrent`/`.metalink`; queue (pre-selected to the active queue), folder, speed limit, start time + repeat.
 - **Settings dialog:** **General** (the settings table above; save applies live; clarifies overall limits are the speed-rule fallback) and **Bandwidth rules** (time-of-day speed rules: create/edit/reorder/delete, enable toggles, active rule + effective limits, fallback hint).
-- **Queue management dialog:** create/rename/reorder queues, per-queue cap, pause/resume, window editor (times, day checkboxes, IANA timezone), delete with required "move jobs to" selector when non-empty. `openNow`/`nextChangeAt` are refreshed with one `setTimeout` per queue, never an interval.
+- **Queue management dialog:** create/rename/reorder queues (new queues are created stopped), per-queue cap, start/stop, window editor (times, day checkboxes, IANA timezone), delete with required "move jobs to" selector when non-empty. `openNow`/`nextChangeAt` are refreshed with one `setTimeout` per queue, never an interval.
 - **State:** fetch initial `/api/jobs` + `/api/overview` + `/api/queues`; subscribe to `EventSource('/api/events')` (`snapshot` sets jobs/overview/queues, `jobs` merges, `queues` replaces the queue list, `stats` updates overview, `resync`/reconnect refetches snapshot). On `401` show login screen. No polling timer.
 - **Formats:** bytes → human units, speed → `/s`, durations, local timezone for schedules with an explicit hint ("starts 21 Dec, 14:00 local"). Send `timezone` on schedule create/edit.
 - **Perf:** memoize job rows (`React.memo`) keyed by job id + updated fields so the 1 s stream only re-renders active rows.

@@ -117,7 +117,7 @@ function barTone(status: Status): string {
 function sourceInfo(job: Job): { text: string; full: string; icon: ReactNode } {
   const first = job.uris?.[0];
   if (first) {
-    const isMagnet = first.startsWith('magnet:');
+    const isMagnet = first.toLowerCase().startsWith('magnet:');
     return {
       text: first,
       full: job.uris && job.uris.length > 1 ? `${first} (+${job.uris.length - 1} more)` : first,
@@ -455,7 +455,7 @@ function DownloadRowImpl({
     startMode === 'resume'
       ? 'Resume download'
       : startMode === 'start-now'
-        ? 'Start now'
+        ? 'Start now (runs even if the queue is stopped)'
         : startMode === 'retry'
           ? 'Retry download'
           : 'Already running';
@@ -488,6 +488,30 @@ function DownloadRowImpl({
           >
             {column === 'actions' ? (
               <div className="flex items-center justify-end gap-0.5">
+                {status === 'queued' && (
+                  <>
+                    <button
+                      type="button"
+                      title="Move up in queue"
+                      aria-label={`Move up in queue: ${name}`}
+                      disabled={!canMoveUp || anyPending || reordering}
+                      onClick={() => onMoveQueued(job.id, -1)}
+                      className="icon-btn h-7 w-7"
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Move down in queue"
+                      aria-label={`Move down in queue: ${name}`}
+                      disabled={!canMoveDown || anyPending || reordering}
+                      onClick={() => onMoveQueued(job.id, 1)}
+                      className="icon-btn h-7 w-7"
+                    >
+                      <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   title={startTitle}

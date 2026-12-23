@@ -196,6 +196,10 @@ pub struct Job {
     pub aria2_status: Option<String>,
     #[serde(skip)]
     pub seeder: bool,
+    /// Internal scheduling flag: user explicitly started this job, so it may run
+    /// even while its queue is paused or outside its schedule window.
+    #[serde(skip)]
+    pub manual_start: bool,
     #[serde(skip)]
     pub updated_at: i64,
     // Live fields (non-null only while downloading).
@@ -235,6 +239,7 @@ impl Job {
             aria2_gid: None,
             aria2_status: None,
             seeder: false,
+            manual_start: false,
             updated_at: now,
             download_speed: None,
             upload_speed: None,

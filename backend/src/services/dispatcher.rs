@@ -71,15 +71,20 @@ fn select_next_job(state: &AppState) -> Option<Job> {
     let queues = db::list_queues(&db).ok()?;
     let now = now_epoch();
     for q in queues {
-        if !queue_open(&q, now) {
-            continue;
-        }
         let cap = q.max_concurrent.unwrap_or(settings.max_concurrent);
         let queue_active = db::active_in_queue(&db, &q.id).ok()?;
         if queue_active >= cap {
             continue;
         }
-        if let Ok(Some(job)) = db::next_queued_in_queue(&db, &q.id) {
+        // Open queues dispatch normally. A job the user explicitly started
+        // (`manual_start`) may run even if its queue is paused or closed; it
+        // still respects the global pause above and both concurrency caps.
+        let next = if queue_open(&q, now) {
+            db::next_queued_in_queue(&db, &q.id)
+        } else {
+            db::next_queued_manual_in_queue(&db, &q.id)
+        };
+        if let Ok(Some(job)) = next {
             return Some(job);
         }
     }
@@ -115,6 +120,7 @@ pub async fn dispatch_loop(state: &Arc<AppState>) {
                             {
                                 j.status = Status::Downloading;
                                 j.aria2_status = Some("active".into());
+                                j.manual_start = false;
                                 if j.started_at.is_none() {
                                     j.started_at = Some(now);
                                 }
@@ -167,6 +173,7 @@ pub async fn dispatch_loop(state: &Arc<AppState>) {
                             j.aria2_gid = Some(gid.clone());
                             j.status = Status::Downloading;
                             j.aria2_status = Some("active".into());
+                            j.manual_start = false;
                             j.started_at = Some(now);
                             j.finished_at = None;
                             j.error_code = None;
@@ -264,6 +271,7 @@ fn fail_job(
     }
     j.status = Status::Failed;
     j.aria2_status = None;
+    j.manual_start = false;
     j.error_code = code;
     j.error_message = Some(message);
     j.finished_at = Some(now);

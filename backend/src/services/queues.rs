@@ -151,7 +151,7 @@ pub fn create_queue(state: &AppState, input: NewQueue) -> Result<Queue, AppError
             id: uuid::Uuid::new_v4().to_string(),
             name,
             position: db::next_queue_position(&db)?,
-            paused: false,
+            paused: true,
             max_concurrent,
             schedule,
             stats: QueueStats::default(),

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
 import { ApiError, api } from '../api';
 import { formatWindow, minutesToTime, timeToMinutes, toLocalString } from '../format';
@@ -148,7 +148,7 @@ function QueueItem({ queue, allQueues, index, count }: { queue: Queue; allQueues
   };
 
   const togglePause = () => {
-    void run('pause', queue.paused ? 'Resume queue failed' : 'Pause queue failed', () =>
+    void run('pause', queue.paused ? 'Start queue failed' : 'Stop queue failed', () =>
       queue.paused ? api.resumeQueueById(queue.id) : api.pauseQueueById(queue.id),
     );
   };
@@ -178,9 +178,9 @@ function QueueItem({ queue, allQueues, index, count }: { queue: Queue; allQueues
               <span className="badge border-line-strong bg-paper text-muted">default</span>
             )}
             {queue.paused ? (
-              <span className="badge border-signal/40 bg-signal/10 text-signal">paused</span>
+              <span className="badge border-signal/40 bg-signal/10 text-signal">stopped</span>
             ) : queue.openNow ? (
-              <span className="badge border-go/35 bg-go/10 text-go">open</span>
+              <span className="badge border-go/35 bg-go/10 text-go">running</span>
             ) : (
               <span className="badge border-line-strong bg-mist text-muted">closed</span>
             )}
@@ -234,7 +234,7 @@ function QueueItem({ queue, allQueues, index, count }: { queue: Queue; allQueues
             </button>
           </span>
           <button type="button" className="btn btn-sm" disabled={pending !== null} onClick={togglePause}>
-            {queue.paused ? 'Resume' : 'Pause'}
+            {queue.paused ? 'Start' : 'Stop'}
           </button>
           <button
             type="button"
@@ -403,7 +403,10 @@ function QueueItem({ queue, allQueues, index, count }: { queue: Queue; allQueues
 export function QueueManager({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { state, refresh } = useApp();
   const push = useToast();
-  const queues = state.queues;
+  const queues = useMemo(
+    () => [...state.queues].sort((a, b) => a.position - b.position || a.id.localeCompare(b.id)),
+    [state.queues],
+  );
   const [name, setName] = useState('');
   const [capMode, setCapMode] = useState<'inherit' | 'custom'>('inherit');
   const [cap, setCap] = useState('');
@@ -451,7 +454,7 @@ export function QueueManager({ open, onClose }: { open: boolean; onClose: () => 
     setCreating(true);
     try {
       await api.createQueue({ name: trimmed, maxConcurrent, schedule: schedulePayload });
-      push(`Queue “${trimmed}” created.`, 'success');
+      push(`Queue “${trimmed}” created stopped — start it when you are ready.`, 'success');
       setName('');
       setCapMode('inherit');
       setCap('');
@@ -485,7 +488,8 @@ export function QueueManager({ open, onClose }: { open: boolean; onClose: () => 
               Queues
             </h2>
             <p className="mt-0.5 text-xs leading-5 text-muted">
-              Dispatch order runs top to bottom. The global concurrency limit always wins.
+              Dispatch order runs top to bottom. New queues start stopped. The global concurrency limit
+              always wins, and individual jobs can still be started from the download list.
             </p>
           </div>
           <button type="button" className="icon-btn -mt-1 -mr-1" aria-label="Close queue manager" onClick={onClose}>
