@@ -162,6 +162,8 @@ mod tests {
             max_overall_upload_limit: 50,
             seed_time: 0,
             queue_paused: false,
+            split: 5,
+            max_connection_per_server: 5,
         }
     }
 

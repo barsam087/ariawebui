@@ -150,8 +150,8 @@ Per-job `options` is a whitelist. Unknown keys → `400`:
 |---------------|-----------|------------|
 | `out` | `out` | string, plain basename (`/`, `\`, NUL rejected; ≤255 chars) |
 | `maxDownloadLimit` | `max-download-limit` | non-negative integer (number or numeric string) |
-| `split` | `split` | non-negative integer |
-| `maxConnectionPerServer` | `max-connection-per-server` | non-negative integer |
+| `split` | `split` | integer `1..=16` (number or numeric string) |
+| `maxConnectionPerServer` | `max-connection-per-server` | integer `1..=16` (number or numeric string) |
 | `header` | `header` | string or array of strings |
 | `referer` | `referer` | string |
 | `userAgent` | `user-agent` | string |
@@ -266,7 +266,9 @@ with no leading `/`, no `\`, `:`, NUL, and no empty, `.` or `..` segments.
   "maxOverallDownloadLimit": 0,
   "maxOverallUploadLimit": 0,
   "seedTime": 0,
-  "queuePaused": false
+  "queuePaused": false,
+  "split": 5,
+  "maxConnectionPerServer": 5
 }
 ```
 
@@ -275,6 +277,9 @@ with no leading `/`, no `\`, `:`, NUL, and no empty, `.` or `..` segments.
   these are the **fallback** used when no bandwidth rule matches.
 - `seedTime`: seeding duration in minutes; `0` stops seeding on completion.
 - `queuePaused`: global queue pause flag.
+- `split`: connections per download (`1..16`, aria2 `split`).
+- `maxConnectionPerServer`: connections per server per download (`1..16`, aria2
+  `max-connection-per-server`); set both above 1 for multi-connection downloads.
 
 ### 3.7 `Snapshot`, SSE deltas
 
@@ -623,11 +628,14 @@ Partial body; all fields optional:
   "maxOverallDownloadLimit": 0,
   "maxOverallUploadLimit": 0,
   "seedTime": 0,
-  "queuePaused": false
+  "queuePaused": false,
+  "split": 5,
+  "maxConnectionPerServer": 5
 }
 ```
 
-- `maxConcurrent` must be `1..64`; other numeric fields are non-negative.
+- `maxConcurrent` must be `1..64`; `split` and `maxConnectionPerServer` must be
+  `1..16`; other numeric fields are non-negative.
 - Returns the updated `Settings`.
 - Persists to SQLite, re-applies limits to aria2 using the effective bandwidth
   rule (fallback = the submitted overall limits), notifies the bandwidth watcher
@@ -970,6 +978,9 @@ Loads settings once on mount (local form state), separate from the store.
 - Fields:
   - **Max concurrent downloads** (`1..64`): global cap; per-queue caps can only
     lower it.
+  - **Connections per download** (`1..16`, aria2 `split`) and **Max connections
+    per server** (`1..16`, aria2 `max-connection-per-server`): multi-connection
+    downloads; set both above 1. Queued jobs pick up changes when they start.
   - **Download speed limit — fallback** and **Upload speed limit — fallback**
     (bytes/s, `0` unlimited) with a rate hint (`≈ MiB/s · KiB/s`).
   - **Seed time** (minutes, `0` = no seeding).

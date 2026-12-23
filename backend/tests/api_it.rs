@@ -718,33 +718,41 @@ async fn settings_apply_live_and_persist() {
     assert_eq!(s.max_concurrent, 3);
     assert_eq!(s.max_overall_download_limit, 0);
     assert_eq!(s.seed_time, 0);
+    assert_eq!(s.split, 5);
+    assert_eq!(s.max_connection_per_server, 5);
     assert!(!s.queue_paused);
 
     let (st, v, _) = env
         .req(
             Method::PUT,
             "/api/settings",
-            Some(json!({"maxConcurrent": 5, "maxOverallDownloadLimit": 1000000, "maxOverallUploadLimit": 500, "seedTime": 10})),
+            Some(json!({"maxConcurrent": 5, "maxOverallDownloadLimit": 1000000, "maxOverallUploadLimit": 500, "seedTime": 10, "split": 8, "maxConnectionPerServer": 12})),
         )
         .await;
     assert_eq!(st, StatusCode::OK, "{v}");
     let s: Settings = serde_json::from_value(v).unwrap();
     assert_eq!(s.max_concurrent, 5);
     assert_eq!(s.max_overall_download_limit, 1000000);
+    assert_eq!(s.split, 8);
+    assert_eq!(s.max_connection_per_server, 12);
     let opts = env.fake.last_global_options();
     assert_eq!(opts["max-overall-download-limit"], "1000000");
     assert_eq!(opts["max-overall-upload-limit"], "500");
     assert_eq!(opts["seed-time"], "10");
     assert_eq!(opts["max-concurrent-downloads"], "64");
+    assert_eq!(opts["split"], "8");
+    assert_eq!(opts["max-connection-per-server"], "12");
 
-    let (st, _, _) = env
-        .req(
-            Method::PUT,
-            "/api/settings",
-            Some(json!({"maxConcurrent": 0})),
-        )
-        .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    for bad in [
+        json!({"maxConcurrent": 0}),
+        json!({"split": 0}),
+        json!({"split": 17}),
+        json!({"maxConnectionPerServer": 0}),
+        json!({"maxConnectionPerServer": 17}),
+    ] {
+        let (st, _, _) = env.req(Method::PUT, "/api/settings", Some(bad)).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
 
     // Persisted in SQLite.
     let persisted = {
@@ -753,6 +761,8 @@ async fn settings_apply_live_and_persist() {
     };
     assert_eq!(persisted.max_concurrent, 5);
     assert_eq!(persisted.seed_time, 10);
+    assert_eq!(persisted.split, 8);
+    assert_eq!(persisted.max_connection_per_server, 12);
 }
 
 #[tokio::test]

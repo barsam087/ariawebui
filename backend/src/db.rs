@@ -130,6 +130,8 @@ pub fn seed_settings(conn: &Connection, max_concurrent: u32) -> rusqlite::Result
         max_overall_upload_limit: 0,
         seed_time: 0,
         queue_paused: false,
+        split: 5,
+        max_connection_per_server: 5,
     };
     let pairs = [
         ("maxConcurrent", json!(defaults.max_concurrent)),
@@ -143,6 +145,11 @@ pub fn seed_settings(conn: &Connection, max_concurrent: u32) -> rusqlite::Result
         ),
         ("seedTime", json!(defaults.seed_time)),
         ("queuePaused", json!(defaults.queue_paused)),
+        ("split", json!(defaults.split)),
+        (
+            "maxConnectionPerServer",
+            json!(defaults.max_connection_per_server),
+        ),
     ];
     for (k, v) in pairs {
         conn.execute(
@@ -464,6 +471,8 @@ pub fn next_queued(conn: &Connection) -> rusqlite::Result<Option<Job>> {
 pub fn get_settings(conn: &Connection) -> rusqlite::Result<Settings> {
     let mut s = Settings {
         max_concurrent: 3,
+        split: 5,
+        max_connection_per_server: 5,
         ..Default::default()
     };
     let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
@@ -497,6 +506,16 @@ pub fn get_settings(conn: &Connection) -> rusqlite::Result<Settings> {
                     s.queue_paused = b;
                 }
             }
+            "split" => {
+                if let Some(n) = val.as_u64() {
+                    s.split = n as u32;
+                }
+            }
+            "maxConnectionPerServer" => {
+                if let Some(n) = val.as_u64() {
+                    s.max_connection_per_server = n as u32;
+                }
+            }
             _ => {}
         }
     }
@@ -513,6 +532,8 @@ pub fn put_settings(conn: &Connection, s: &Settings) -> rusqlite::Result<()> {
         ("maxOverallUploadLimit", json!(s.max_overall_upload_limit)),
         ("seedTime", json!(s.seed_time)),
         ("queuePaused", json!(s.queue_paused)),
+        ("split", json!(s.split)),
+        ("maxConnectionPerServer", json!(s.max_connection_per_server)),
     ];
     for (k, v) in pairs {
         conn.execute(
@@ -1057,6 +1078,8 @@ mod tests {
             max_overall_upload_limit: 99,
             seed_time: 10,
             queue_paused: true,
+            split: 4,
+            max_connection_per_server: 8,
         };
         put_settings(&conn, &s).unwrap();
         let back = get_settings(&conn).unwrap();
@@ -1065,6 +1088,8 @@ mod tests {
         assert_eq!(back.max_overall_upload_limit, 99);
         assert_eq!(back.seed_time, 10);
         assert!(back.queue_paused);
+        assert_eq!(back.split, 4);
+        assert_eq!(back.max_connection_per_server, 8);
     }
 
     #[test]

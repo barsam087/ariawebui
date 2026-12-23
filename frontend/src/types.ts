@@ -101,6 +101,8 @@ export interface Settings {
   maxOverallUploadLimit: number;
   seedTime: number;
   queuePaused: boolean;
+  split: number;
+  maxConnectionPerServer: number;
 }
 
 export interface Health {

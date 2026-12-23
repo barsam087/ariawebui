@@ -419,6 +419,8 @@ async fn real_aria2_global_settings_are_applied() {
             max_overall_upload_limit: Some(654_321),
             seed_time: Some(7),
             queue_paused: Some(false),
+            split: Some(8),
+            max_connection_per_server: Some(8),
         },
     )
     .await
@@ -439,4 +441,7 @@ async fn real_aria2_global_settings_are_applied() {
     assert_eq!(opts.get("seed-time"), Some(&json!("7")));
     // The app owns concurrency; aria2's own concurrency stays at 64.
     assert_eq!(opts.get("max-concurrent-downloads"), Some(&json!("64")));
+    // Multi-connection settings are applied to aria2.
+    assert_eq!(opts.get("split"), Some(&json!("8")));
+    assert_eq!(opts.get("max-connection-per-server"), Some(&json!("8")));
 }
