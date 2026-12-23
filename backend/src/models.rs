@@ -257,6 +257,10 @@ pub struct Settings {
     pub max_overall_upload_limit: u64,
     pub seed_time: u64,
     pub queue_paused: bool,
+    /// Connections per download (aria2 `split`), 1..=16.
+    pub split: u32,
+    /// Connections per server per download (aria2 `max-connection-per-server`), 1..=16.
+    pub max_connection_per_server: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

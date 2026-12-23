@@ -123,14 +123,21 @@ pub fn validate_options(opts: &Map<String, Value>) -> Result<(), AppError> {
                 }
             }
             "split" | "maxConnectionPerServer" | "seedTime" | "maxDownloadLimit" => {
-                let ok = match v {
-                    Value::Number(n) => n.as_u64().is_some(),
-                    Value::String(s) => s.parse::<u64>().is_ok(),
-                    _ => false,
+                let n = match v {
+                    Value::Number(n) => n.as_u64(),
+                    Value::String(s) => s.parse::<u64>().ok(),
+                    _ => None,
                 };
-                if !ok {
+                if n.is_none() {
                     return Err(AppError::BadRequest(format!(
                         "options.{k} must be a non-negative integer"
+                    )));
+                }
+                if matches!(k.as_str(), "split" | "maxConnectionPerServer")
+                    && !(1..=16).contains(&n.unwrap_or(0))
+                {
+                    return Err(AppError::BadRequest(format!(
+                        "options.{k} must be between 1 and 16"
                     )));
                 }
             }
@@ -786,6 +793,22 @@ pub async fn update_settings(
     if let Some(v) = partial.queue_paused {
         settings.queue_paused = v;
     }
+    if let Some(v) = partial.split {
+        if !(1..=16).contains(&v) {
+            return Err(AppError::BadRequest(
+                "split must be between 1 and 16".into(),
+            ));
+        }
+        settings.split = v;
+    }
+    if let Some(v) = partial.max_connection_per_server {
+        if !(1..=16).contains(&v) {
+            return Err(AppError::BadRequest(
+                "maxConnectionPerServer must be between 1 and 16".into(),
+            ));
+        }
+        settings.max_connection_per_server = v;
+    }
     {
         let db = lock_db(&state.db)?;
         db::put_settings(&db, &settings)?;
@@ -805,6 +828,8 @@ pub struct SettingsPatch {
     pub max_overall_upload_limit: Option<u64>,
     pub seed_time: Option<u64>,
     pub queue_paused: Option<bool>,
+    pub split: Option<u32>,
+    pub max_connection_per_server: Option<u32>,
 }
 
 pub async fn apply_settings_to_aria2(state: &AppState, settings: &Settings) {
@@ -835,6 +860,13 @@ pub async fn apply_settings_to_aria2(state: &AppState, settings: &Settings) {
     opts.insert(
         "max-concurrent-downloads".into(),
         Value::String("64".into()),
+    );
+    // Multi-connection downloads: aria2 defaults to one connection per server,
+    // so apply both the per-download split and per-server cap globally.
+    opts.insert("split".into(), Value::String(settings.split.to_string()));
+    opts.insert(
+        "max-connection-per-server".into(),
+        Value::String(settings.max_connection_per_server.to_string()),
     );
     match state.aria2.change_global_option(&opts).await {
         Ok(()) => {
@@ -992,6 +1024,18 @@ mod tests {
         let bad_split: Map<String, Value> =
             serde_json::from_value(json!({"split":"five"})).unwrap();
         assert!(validate_options(&bad_split).is_err());
+        for bad in [
+            json!({"split": 0}),
+            json!({"split": 17}),
+            json!({"maxConnectionPerServer": 0}),
+            json!({"maxConnectionPerServer": 17}),
+        ] {
+            let o: Map<String, Value> = serde_json::from_value(bad).unwrap();
+            assert!(validate_options(&o).is_err());
+        }
+        let max_conn: Map<String, Value> =
+            serde_json::from_value(json!({"split": 16, "maxConnectionPerServer": "16"})).unwrap();
+        assert!(validate_options(&max_conn).is_ok());
     }
 
     #[test]

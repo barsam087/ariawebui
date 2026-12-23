@@ -242,7 +242,7 @@ CREATE INDEX jobs_gid ON jobs(aria2_gid);
 CREATE INDEX idx_jobs_queue ON jobs(queue_id, status, position);
 
 CREATE TABLE settings (
-  key   TEXT PRIMARY KEY,   -- 'maxConcurrent', 'maxOverallDownloadLimit', 'maxOverallUploadLimit', 'seedTime', 'queuePaused'
+  key   TEXT PRIMARY KEY,   -- 'maxConcurrent', 'maxOverallDownloadLimit', 'maxOverallUploadLimit', 'seedTime', 'queuePaused', 'split', 'maxConnectionPerServer'
   value TEXT NOT NULL       -- JSON-encoded
 );
 
@@ -344,7 +344,7 @@ CREATE TABLE speed_rules (
    - GID not found anywhere → reset to `queued`, clear `aria2_gid`; dispatcher re-submits (`--continue=true` resumes partial files; torrent re-adds from saved metadata/control files; uploads re-send from `source_file`).
 4. Any `queued` job with a stale GID that isn't in aria2 → clear GID, normal dispatch.
 5. Fire missed schedules per the rules above.
-6. Re-apply settings to aria2 (`maxConcurrent`, speed limits, seed time) via `changeGlobalOption`.
+6. Re-apply settings to aria2 (`maxConcurrent`, speed limits, seed time, `split`, `max-connection-per-server`) via `changeGlobalOption`.
 7. Notify dispatcher; start scheduling based on whether anything is downloading.
 
 > We do **not** use aria2's `--input-file`/`--save-session`: aria2 starts with an empty list and the DB re-submits. One source of truth, no GID matching against session restores.
@@ -422,6 +422,8 @@ tests/               — integration tests (real aria2c when available)
 | `maxOverallDownloadLimit` | 0 (unlimited) | fallback `max-overall-download-limit` (bytes/s) when no speed rule matches; effective value applied to aria2 |
 | `maxOverallUploadLimit` | 0 | fallback `max-overall-upload-limit`; overridden by matching speed rules |
 | `seedTime` | 0 | `seed-time` (minutes); 0 = stop seeding right after torrent completes |
+| `split` | 5 | connections per download (`split`), 1–16; set >1 with `maxConnectionPerServer` to download over multiple connections |
+| `maxConnectionPerServer` | 5 | `max-connection-per-server`, 1–16; per-job options can override |
 | `queuePaused` | false | global dispatcher toggle (separate from per-queue pause) |
 
 Re-apply effective settings (including the active speed rule) on boot and after every aria2 respawn. Never rely on aria2 persisting runtime option changes. Speed rules and queue windows are resolved in each queue/rule's IANA timezone; DST gaps shift forward and ambiguous times use the earlier instant.

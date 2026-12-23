@@ -8,6 +8,8 @@ interface SettingsForm {
   maxOverallDownloadLimit: string;
   maxOverallUploadLimit: string;
   seedTime: string;
+  split: string;
+  maxConnectionPerServer: string;
 }
 
 function toForm(s: {
@@ -15,12 +17,16 @@ function toForm(s: {
   maxOverallDownloadLimit: number;
   maxOverallUploadLimit: number;
   seedTime: number;
+  split: number;
+  maxConnectionPerServer: number;
 }): SettingsForm {
   return {
     maxConcurrent: String(s.maxConcurrent),
     maxOverallDownloadLimit: String(s.maxOverallDownloadLimit),
     maxOverallUploadLimit: String(s.maxOverallUploadLimit),
     seedTime: String(s.seedTime),
+    split: String(s.split),
+    maxConnectionPerServer: String(s.maxConnectionPerServer),
   };
 }
 
@@ -84,6 +90,8 @@ export function SettingsTab() {
       maxOverallDownloadLimit: number;
       maxOverallUploadLimit: number;
       seedTime: number;
+      split: number;
+      maxConnectionPerServer: number;
     };
     try {
       const maxConcurrent = parseWhole(
@@ -93,6 +101,18 @@ export function SettingsTab() {
       );
       if (maxConcurrent > 64) {
         throw new Error('Max concurrent downloads must be between 1 and 64.');
+      }
+      const split = parseWhole(form.split || '0', 'Connections per download', 1);
+      if (split > 16) {
+        throw new Error('Connections per download must be between 1 and 16.');
+      }
+      const maxConnectionPerServer = parseWhole(
+        form.maxConnectionPerServer || '0',
+        'Max connections per server',
+        1,
+      );
+      if (maxConnectionPerServer > 16) {
+        throw new Error('Max connections per server must be between 1 and 16.');
       }
       payload = {
         maxConcurrent,
@@ -107,6 +127,8 @@ export function SettingsTab() {
           0,
         ),
         seedTime: parseWhole(form.seedTime || '0', 'Seed time', 0),
+        split,
+        maxConnectionPerServer,
       };
     } catch (err) {
       push(err instanceof Error ? err.message : 'Invalid settings.', 'error');
@@ -201,6 +223,67 @@ export function SettingsTab() {
               disabled={saving}
             />
             <p className="mt-1 text-xs text-muted">Whole number from 1 to 64.</p>
+          </div>
+        </div>
+
+        <div className="grid gap-x-8 gap-y-2 py-4 md:grid-cols-[minmax(0,1fr)_15rem] md:items-start">
+          <div>
+            <label className="mb-0.5 block text-sm font-semibold text-ink" htmlFor="set-split">
+              Connections per download
+            </label>
+            <p className="text-[13px] leading-5 text-muted">
+              Number of connections aria2 may use for a single file (aria2{' '}
+              <code className="font-mono text-xs">split</code>). Set both this and max
+              connections per server above 1 to download files over multiple connections. Queued
+              jobs pick up the new value when they start. Per-job options can override it.
+            </p>
+          </div>
+          <div>
+            <input
+              id="set-split"
+              type="number"
+              min={1}
+              max={16}
+              step={1}
+              inputMode="numeric"
+              className="field font-mono"
+              value={form.split}
+              onChange={(e) => setField('split', e.target.value)}
+              disabled={saving}
+            />
+            <p className="mt-1 text-xs text-muted">Whole number from 1 to 16.</p>
+          </div>
+        </div>
+
+        <div className="grid gap-x-8 gap-y-2 py-4 md:grid-cols-[minmax(0,1fr)_15rem] md:items-start">
+          <div>
+            <label
+              className="mb-0.5 block text-sm font-semibold text-ink"
+              htmlFor="set-max-per-server"
+            >
+              Max connections per server
+            </label>
+            <p className="text-[13px] leading-5 text-muted">
+              Maximum connections aria2 may open to one server for a download (aria2{' '}
+              <code className="font-mono text-xs">max-connection-per-server</code>). Raise this to
+              download over multiple connections; set to 1 to restrict each download to a single
+              connection per server. Queued jobs pick up the new value when they start.
+            </p>
+          </div>
+          <div>
+            <input
+              id="set-max-per-server"
+              type="number"
+              min={1}
+              max={16}
+              step={1}
+              inputMode="numeric"
+              className="field font-mono"
+              value={form.maxConnectionPerServer}
+              onChange={(e) => setField('maxConnectionPerServer', e.target.value)}
+              disabled={saving}
+            />
+            <p className="mt-1 text-xs text-muted">Whole number from 1 to 16.</p>
           </div>
         </div>
 

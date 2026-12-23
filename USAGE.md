@@ -77,6 +77,8 @@ Runtime settings (**Settings** dialog in the sidebar, or `GET/PUT /api/settings`
 | Max overall download limit | `0` | Bytes/sec, `0` = unlimited. Applied live as aria2 `max-overall-download-limit`. |
 | Max overall upload limit | `0` | Bytes/sec, `0` = unlimited. |
 | Seed time | `0` | Minutes. `0` means stop seeding once a torrent finishes. |
+| Connections per download | `5` | 1–16. aria2 `split`: how many connections one file may use. Set both this and max connections per server above 1 for multi-connection downloads. |
+| Max connections per server | `5` | 1–16. aria2 `max-connection-per-server`: how many connections may be opened to one server. `1` forces one connection per server; queued jobs pick up changes when they start. |
 | Queue paused | `false` | Global pause; running downloads finish, nothing new starts. Also toggleable from Settings; resume from the main banner. |
 
 Settings are stored in SQLite, survive restarts, and are pushed to aria2 on boot
