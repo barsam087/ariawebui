@@ -73,6 +73,7 @@ export interface SpeedRule {
   timezone: string;
   downloadLimit: number;
   uploadLimit: number;
+  stopDownloads: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -81,6 +82,7 @@ export interface EffectiveLimits {
   downloadLimit: number;
   uploadLimit: number;
   ruleId: string | null;
+  stopDownloads: boolean;
 }
 
 export interface Overview {
@@ -93,6 +95,7 @@ export interface Overview {
   aria2Connected: boolean;
   effectiveDownloadLimit: number;
   effectiveUploadLimit: number;
+  effectiveStopDownloads: boolean;
 }
 
 export interface Settings {
@@ -158,4 +161,5 @@ export interface CreateSpeedRuleJson {
   timezone: string;
   downloadLimit?: number;
   uploadLimit?: number;
+  stopDownloads?: boolean;
 }

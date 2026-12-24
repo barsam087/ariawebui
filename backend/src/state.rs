@@ -149,6 +149,7 @@ impl AppState {
             let settings = db::get_settings(&db)?;
             let rules = db::list_speed_rules(&db)?;
             let effective = crate::services::bandwidth::effective_limits(now, &rules, &settings);
+
             let active = db::count_by_status(&db, Status::Downloading)?;
             let queued = db::count_by_status(&db, Status::Queued)?;
             let scheduled = db::count_by_status(&db, Status::Scheduled)?;
@@ -190,6 +191,7 @@ impl AppState {
             aria2_connected: self.aria2_connected.load(Ordering::SeqCst),
             effective_download_limit: effective.download_limit,
             effective_upload_limit: effective.upload_limit,
+            effective_stop_downloads: effective.stop_downloads,
         })
     }
 

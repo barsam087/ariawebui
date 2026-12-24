@@ -25,6 +25,7 @@ pub async fn events(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         aria2_connected: false,
         effective_download_limit: 0,
         effective_upload_limit: 0,
+        effective_stop_downloads: false,
     });
     let queues = list_queues(&state).unwrap_or_default();
     let snapshot = crate::events::snapshot_data(&jobs, &overview, &queues).to_string();

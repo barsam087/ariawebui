@@ -1,6 +1,6 @@
 use crate::db;
 use crate::errors::lock_db;
-use crate::models::{EffectiveLimits, Settings, SpeedRule};
+use crate::models::{EffectiveLimits, Settings, SpeedRule, Status};
 use crate::services::jobs::now_epoch;
 use crate::services::windows::{in_window, next_boundary};
 use crate::state::AppState;
@@ -10,7 +10,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// First enabled rule (in `position` order) whose recurring window contains `now`
-/// wins; otherwise the fallback settings apply.
+/// wins; otherwise the fallback settings apply. A matching rule with
+/// `stop_downloads` pauses running downloads and holds queued ones until the
+/// window ends.
 pub fn effective_limits(now: i64, rules: &[SpeedRule], fallback: &Settings) -> EffectiveLimits {
     let mut ordered: Vec<&SpeedRule> = rules.iter().filter(|r| r.enabled).collect();
     ordered.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.id.cmp(&b.id)));
@@ -21,6 +23,7 @@ pub fn effective_limits(now: i64, rules: &[SpeedRule], fallback: &Settings) -> E
                 download_limit: rule.download_limit,
                 upload_limit: rule.upload_limit,
                 rule_id: Some(rule.id.clone()),
+                stop_downloads: rule.stop_downloads,
             };
         }
     }
@@ -28,6 +31,7 @@ pub fn effective_limits(now: i64, rules: &[SpeedRule], fallback: &Settings) -> E
         download_limit: fallback.max_overall_download_limit,
         upload_limit: fallback.max_overall_upload_limit,
         rule_id: None,
+        stop_downloads: false,
     }
 }
 
@@ -93,9 +97,144 @@ pub async fn apply_effective_limits(state: &Arc<AppState>) -> bool {
     pair_changed
 }
 
+fn is_stop_active(state: &AppState) -> bool {
+    current_effective(state)
+        .map(|e| e.stop_downloads)
+        .unwrap_or(false)
+}
+
+/// Pause every running download because a stop-downloads rule matched. The
+/// caller must hold `state.dispatch_lock` so no new job starts concurrently.
+async fn pause_active_for_stop(state: &Arc<AppState>) -> bool {
+    let jobs = match lock_db(&state.db) {
+        Ok(db) => db::list_jobs(&db, Some("downloading")).unwrap_or_default(),
+        Err(_) => return false,
+    };
+    let mut changed = false;
+    for job in jobs {
+        let Some(gid) = job.aria2_gid.clone() else {
+            continue;
+        };
+        let now = now_epoch();
+        // Persist the paused state (and the rule flag) before calling aria2 so a
+        // concurrent poller can never classify the pause as a manual one.
+        let marked = {
+            let Ok(db) = lock_db(&state.db) else {
+                continue;
+            };
+            match db::get_job(&db, &job.id) {
+                Ok(Some(mut j))
+                    if j.status == Status::Downloading
+                        && j.aria2_gid.as_deref() == Some(gid.as_str()) =>
+                {
+                    j.status = Status::Paused;
+                    j.aria2_status = Some("paused".into());
+                    j.paused_by_rule = true;
+                    j.updated_at = now;
+                    if db::update_job(&db, &j).is_ok() {
+                        Some(j)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        };
+        let Some(marked) = marked else {
+            continue;
+        };
+        match state.aria2.pause(&gid, true).await {
+            Ok(()) => {
+                if let Ok(mut live) = state.live.lock() {
+                    live.remove(&gid);
+                }
+                state.emit_job(&marked);
+                changed = true;
+            }
+            Err(e) => {
+                tracing::warn!("stop-downloads rule failed to pause job {}: {e}", job.id);
+                // Restore the running state; the poller will reconcile if the GID is gone.
+                if let Ok(db) = lock_db(&state.db)
+                    && let Ok(Some(mut j)) = db::get_job(&db, &job.id)
+                    && j.paused_by_rule
+                    && j.aria2_gid.as_deref() == Some(gid.as_str())
+                {
+                    j.status = Status::Downloading;
+                    j.aria2_status = Some("active".into());
+                    j.paused_by_rule = false;
+                    j.updated_at = now_epoch();
+                    if db::update_job(&db, &j).is_ok() {
+                        state.emit_job(&j);
+                    }
+                }
+            }
+        }
+    }
+    if changed {
+        state.emit_overview();
+        state.notify_poll();
+    }
+    changed
+}
+
+/// Re-queue jobs that were paused by a stop-downloads rule once the window has
+/// ended. The dispatcher unpauses them through the normal queue/cap rules.
+fn resume_rule_paused(state: &Arc<AppState>) -> bool {
+    let jobs = match lock_db(&state.db) {
+        Ok(db) => db::list_jobs_paused_by_rule(&db).unwrap_or_default(),
+        Err(_) => return false,
+    };
+    let mut changed = false;
+    for mut j in jobs {
+        let now = now_epoch();
+        j.paused_by_rule = false;
+        if j.status == Status::Paused {
+            j.status = Status::Queued;
+            j.aria2_status = Some("paused".into());
+        }
+        j.updated_at = now;
+        let updated = {
+            let Ok(db) = lock_db(&state.db) else {
+                continue;
+            };
+            match db::get_job(&db, &j.id) {
+                Ok(Some(_)) if db::update_job(&db, &j).is_ok() => Some(j),
+                _ => None,
+            }
+        };
+        if let Some(j) = updated {
+            state.emit_job(&j);
+            changed = true;
+        }
+    }
+    if changed {
+        state.emit_overview();
+        state.notify_dispatch();
+        state.notify_poll();
+    }
+    changed
+}
+
+/// Enforce a stop-downloads rule: pause running jobs and prevent new starts
+/// while the window is active, and re-queue rule-paused jobs once it ends.
+pub async fn enforce_stop_window(state: &Arc<AppState>) -> bool {
+    let _dispatch_guard = state.dispatch_lock.lock().await;
+    if is_stop_active(state) {
+        pause_active_for_stop(state).await
+    } else {
+        resume_rule_paused(state)
+    }
+}
+
+/// Apply effective limits and enforce any stop-downloads window.
+pub async fn apply_bandwidth_state(state: &Arc<AppState>) {
+    apply_effective_limits(state).await;
+    enforce_stop_window(state).await;
+}
+
 pub async fn run_bandwidth(state: Arc<AppState>) {
     loop {
-        apply_effective_limits(&state).await;
+        apply_bandwidth_state(&state).await;
         let next = {
             match lock_db(&state.db) {
                 Ok(db) => db::list_speed_rules(&db)
@@ -150,6 +289,7 @@ mod tests {
             timezone: tz.into(),
             download_limit: down,
             upload_limit: up,
+            stop_downloads: false,
             created_at: 0,
             updated_at: 0,
         }
@@ -278,5 +418,24 @@ mod tests {
         assert_eq!(eff.download_limit, 100);
         assert_eq!(eff.upload_limit, 50);
         assert_eq!(eff.rule_id, None);
+        assert!(!eff.stop_downloads);
+    }
+
+    #[test]
+    fn matching_stop_rule_wins_over_later_rules() {
+        let mut stop = rule("quiet", 0, true, 1320, 360, vec![1], "UTC", 0, 0);
+        stop.stop_downloads = true;
+        let rules = vec![
+            stop,
+            rule("night", 1, true, 0, 1440, vec![1], "UTC", 500, 50),
+        ];
+        let inside = effective_limits(utc(2026, 12, 21, 23, 0), &rules, &fallback());
+        assert!(inside.stop_downloads);
+        assert_eq!(inside.rule_id.as_deref(), Some("quiet"));
+
+        let outside = effective_limits(utc(2026, 12, 21, 10, 0), &rules, &fallback());
+        assert!(!outside.stop_downloads);
+        assert_eq!(outside.rule_id.as_deref(), Some("night"));
+        assert_eq!(outside.download_limit, 500);
     }
 }

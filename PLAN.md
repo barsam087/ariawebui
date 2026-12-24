@@ -245,18 +245,20 @@ CREATE TABLE speed_rules (
   timezone TEXT NOT NULL DEFAULT 'UTC',
   download_limit INTEGER NOT NULL DEFAULT 0,  -- bytes/s, 0 = unlimited
   upload_limit INTEGER NOT NULL DEFAULT 0,
+  stop_downloads INTEGER NOT NULL DEFAULT 0,  -- schema v4: 1 = stop downloads in this window
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
 ```
 
-Rule JSON: `{ "id", "name", "position", "enabled", "startMinute", "endMinute", "days", "timezone", "downloadLimit", "uploadLimit", "createdAt", "updatedAt" }` — same minute/day/window rules as queues.
+Rule JSON: `{ "id", "name", "position", "enabled", "startMinute", "endMinute", "days", "timezone", "downloadLimit", "uploadLimit", "stopDownloads", "createdAt", "updatedAt" }` — same minute/day/window rules as queues.
 
-- Evaluation: `effective_limits(now, rules, fallback) -> { download, upload, ruleId }`; the **first enabled matching rule in `position` order wins**; no match → `settings.maxOverallDownloadLimit` / `maxOverallUploadLimit`. Pure and unit-tested (cross-midnight, weekday, DST, overlap, disabled, no match).
+- Evaluation: `effective_limits(now, rules, fallback) -> { download, upload, ruleId, stopDownloads }`; the **first enabled matching rule in `position` order wins**; no match → `settings.maxOverallDownloadLimit` / `maxOverallUploadLimit`. Pure and unit-tested (cross-midnight, weekday, DST, overlap, disabled, no match, stop rule).
+- **Stop-downloads windows (schema v4):** a matching rule with `stop_downloads = true` pauses every downloading job via `forcePause`, marks it `jobs.paused_by_rule` (internal), frees its slot, and blocks new starts in `dispatcher::select_next_job` and `jobs::resume_job`. Enforcement (`enforce_stop_window`) is serialized under `dispatch_lock` and runs on boot, on every `bandwidth_notify`, at rule boundaries, and immediately from speed-rule create/patch/delete/order. When the window ends, `paused_by_rule` jobs become `queued` (GID kept) and the dispatcher unpauses them through normal queue/cap rules; manual/terminal transitions clear the flag so only rule-paused jobs auto-resume.
 - `services/bandwidth.rs` recomputes on boot, on `bandwidth_notify` (settings or rule mutation), and sleeps exactly until the next boundary of any enabled rule; it calls `changeGlobalOption` only when the effective pair changed. Add `bandwidth_notify: Notify` and `last_limits: Mutex<Option<EffectiveLimits>>` to `AppState`.
 - `apply_settings_to_aria2` (settings PUT, boot, every supervisor respawn) must apply `effective_limits(...)`, not the raw settings values, so a respawn cannot silently restore a limit that the current window forbids. `settings.maxOverall*` become the fallback/default, still editable.
-- Endpoints: `GET/POST /api/speed-rules`, `PATCH/DELETE /api/speed-rules/{id}`, `PUT /api/speed-rules/order`; `GET /api/speed-rules/active` → `{ "downloadLimit", "uploadLimit", "ruleId" }` for the UI badge. Validation: minutes `0..1440`, `start != end`, non-empty `days` subset of `0..6`, valid IANA zone, limits `>= 0`.
-- `Overview` gains `effectiveDownloadLimit` / `effectiveUploadLimit` (0 = unlimited); the `stats` event then keeps the header badge honest without polling.
+- Endpoints: `GET/POST /api/speed-rules`, `PATCH/DELETE /api/speed-rules/{id}`, `PUT /api/speed-rules/order`; `GET /api/speed-rules/active` → `{ "downloadLimit", "uploadLimit", "ruleId", "stopDownloads" }` for the UI badge. Validation: minutes `0..1440`, `start != end`, non-empty `days` subset of `0..6`, valid IANA zone, limits `>= 0`; `stopDownloads` defaults to `false`.
+- `Overview` gains `effectiveDownloadLimit` / `effectiveUploadLimit` / `effectiveStopDownloads`; the `stats` event then keeps the header badge honest without polling.
 
 ---
 
@@ -622,3 +624,4 @@ curl -N localhost:8080/api/events        # watch snapshot/jobs/stats frames
 12. `phase 11: frontend queue switcher/management and bandwidth rules UI`
 13. `phase 12: docs, v1-to-v2 migration verification, final budgets`
 14. `phase 13: per-job queue override, reordering, stopped-by-default queues, magnet fixes`
+15. `phase 14: stop-downloads bandwidth rules (schema v4)`

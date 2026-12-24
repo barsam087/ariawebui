@@ -56,6 +56,8 @@ pub struct CreateRuleBody {
     download_limit: Option<i64>,
     #[serde(default)]
     upload_limit: Option<i64>,
+    #[serde(default)]
+    stop_downloads: Option<bool>,
 }
 
 pub async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Vec<SpeedRule>>, AppError> {
@@ -104,13 +106,14 @@ pub async fn create(
             timezone,
             download_limit,
             upload_limit,
+            stop_downloads: body.stop_downloads.unwrap_or(false),
             created_at: now,
             updated_at: now,
         };
         db::insert_speed_rule(&db, &rule)?;
         rule
     };
-    bandwidth::apply_effective_limits(&state).await;
+    bandwidth::apply_bandwidth_state(&state).await;
     state.notify_bandwidth();
     Ok((StatusCode::CREATED, Json(created)).into_response())
 }
@@ -134,6 +137,8 @@ pub struct PatchRuleBody {
     download_limit: Option<i64>,
     #[serde(default)]
     upload_limit: Option<i64>,
+    #[serde(default)]
+    stop_downloads: Option<bool>,
 }
 
 pub async fn patch(
@@ -182,11 +187,14 @@ pub async fn patch(
         if let Some(v) = body.upload_limit {
             rule.upload_limit = validate_limit(v, "uploadLimit")?;
         }
+        if let Some(v) = body.stop_downloads {
+            rule.stop_downloads = v;
+        }
         rule.updated_at = now;
         db::update_speed_rule(&db, &rule)?;
         rule
     };
-    bandwidth::apply_effective_limits(&state).await;
+    bandwidth::apply_bandwidth_state(&state).await;
     state.notify_bandwidth();
     Ok(Json(updated))
 }
@@ -201,7 +209,7 @@ pub async fn delete(
             return Err(AppError::NotFound);
         }
     }
-    bandwidth::apply_effective_limits(&state).await;
+    bandwidth::apply_bandwidth_state(&state).await;
     state.notify_bandwidth();
     Ok(Json(json!({ "ok": true })))
 }
@@ -230,7 +238,7 @@ pub async fn order(
         db::reorder_speed_rules(&tx, &body.ids, now)?;
         tx.commit()?;
     }
-    bandwidth::apply_effective_limits(&state).await;
+    bandwidth::apply_bandwidth_state(&state).await;
     state.notify_bandwidth();
     Ok(Json(json!({ "ok": true })))
 }

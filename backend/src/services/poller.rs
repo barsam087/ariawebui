@@ -183,6 +183,7 @@ pub async fn poll_once(state: &Arc<AppState>) {
                     j.aria2_status = Some("complete".into());
                     j.aria2_gid = None;
                     j.manual_start = false;
+                    j.paused_by_rule = false;
                     let total = dl.total_length();
                     if total > 0 {
                         j.total_length = total;
@@ -206,6 +207,7 @@ pub async fn poll_once(state: &Arc<AppState>) {
                     j.aria2_status = Some("error".into());
                     j.aria2_gid = None;
                     j.manual_start = false;
+                    j.paused_by_rule = false;
                     j.error_code = dl.error_code_i64();
                     j.error_message = Some(
                         dl.error_message
@@ -227,6 +229,7 @@ pub async fn poll_once(state: &Arc<AppState>) {
                     j.aria2_status = Some("removed".into());
                     j.aria2_gid = None;
                     j.manual_start = false;
+                    j.paused_by_rule = false;
                     j.finished_at = Some(now);
                     j.updated_at = now;
                 });
@@ -323,6 +326,7 @@ fn mark_missing(state: &Arc<AppState>, id: &str, gid: &str, now: i64) -> bool {
         j.aria2_status = Some("missing".into());
         j.aria2_gid = None;
         j.manual_start = false;
+        j.paused_by_rule = false;
         j.error_message = Some("download disappeared from aria2".into());
         j.finished_at = Some(now);
         j.updated_at = now;
