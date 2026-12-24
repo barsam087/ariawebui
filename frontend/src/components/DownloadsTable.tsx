@@ -623,7 +623,7 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
       </div>
 
       <div className={`overflow-x-auto ${orderedJobs.length > 0 ? 'rounded-b-xl' : ''}`}>
-        <table className="w-full min-w-[1000px] table-fixed border-collapse text-left">
+        <table className="w-full min-w-[1120px] table-fixed border-collapse text-left">
           <colgroup>
             <col style={{ width: 40 }} />
             {columns.map((id) => {
