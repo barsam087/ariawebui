@@ -168,7 +168,10 @@ enable-dht=true
   **Add download**. A banner offers
   **Resume all** when the global queue pause is on, explains that individual
   downloads can still be started while the active queue is stopped, and warns
-  when live updates disconnect.
+  when live updates disconnect. On phones the top bar collapses to compact
+  Start/Stop, Add and overflow (⋮: Clear completed, Stop all) buttons, and the
+  downloads table switches to stacked cards with progress, speeds and the same
+  row actions.
 - **Downloads table**: columns Type, Filename, Progress, Source, Download
   speed, Upload speed and Actions. Type distinguishes Magnet, Direct,
   Torrent and Metalink. **Start** resumes paused jobs, starts queued/scheduled
