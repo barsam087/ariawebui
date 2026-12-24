@@ -15,7 +15,6 @@ import {
 import { ApiError, api } from './api';
 import { AddDownloadForm } from './components/AddDownloadForm';
 import { DownloadsTable } from './components/DownloadsTable';
-import { LoginScreen } from './components/LoginScreen';
 import { Modal } from './components/Modal';
 import { QueueManager } from './components/QueueManager';
 import { SettingsDialog } from './components/SettingsDialog';
@@ -26,19 +25,6 @@ import { StoreProvider, useApp } from './store';
 import type { Queue } from './types';
 
 type Dialog = 'add' | 'settings' | 'queues' | 'clear-completed' | null;
-
-function Splash() {
-  return (
-    <div className="flex min-h-screen items-center justify-center px-4">
-      <div className="flex items-center gap-3 text-muted">
-        <LoaderCircle className="h-5 w-5 animate-spin text-cobalt" aria-hidden="true" />
-        <span className="font-display text-base font-semibold tracking-tight text-ink">
-          Connecting to AriaWebUI…
-        </span>
-      </div>
-    </div>
-  );
-}
 
 function QueueStatusPill({ queue }: { queue: Queue }) {
   if (queue.paused) {
@@ -66,9 +52,9 @@ function QueueStatusPill({ queue }: { queue: Queue }) {
 }
 
 function Shell() {
-  const { state, refresh, logout } = useApp();
+  const { state, refresh } = useApp();
   const push = useToast();
-  const { overview, connected, auth, queues } = state;
+  const { overview, connected, queues } = state;
 
   const [dialog, setDialog] = useState<Dialog>(null);
   const [selectedQueueId, setSelectedQueueId] = useState<string | null>(null);
@@ -229,9 +215,6 @@ function Shell() {
     }
   }, [globalPending, push, refresh]);
 
-  if (auth === 'loading') return <Splash />;
-  if (auth === 'needsLogin') return <LoginScreen />;
-
   const activeQueueIsPaused = activeQueue?.paused ?? false;
 
   return (
@@ -246,7 +229,6 @@ function Shell() {
         onSelectQueue={setSelectedQueueId}
         onAddQueue={() => setDialog('queues')}
         onOpenSettings={() => setDialog('settings')}
-        onLogout={() => void logout()}
         onReorderQueues={(ids) => void reorderQueues(ids)}
         reorderingQueues={reorderingQueues}
       />

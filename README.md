@@ -381,8 +381,8 @@ src/
     dispatcher.rs    — queue-aware slot filling, unpause vs add*, notify wiring
     poller.rs        — adaptive poll loop, diffing, DB writes on change, event broadcast
   api/
-    mod.rs           — router assembly, auth middleware, SPA fallback
-    jobs.rs, queues.rs, queue.rs, speed_rules.rs, settings.rs, system.rs, events.rs, auth.rs
+    mod.rs           — router assembly, CSRF middleware, SPA fallback
+    jobs.rs, queues.rs, queue.rs, speed_rules.rs, settings.rs, system.rs, events.rs, csrf.rs
   events.rs          — Event enum (Jobs, Stats, Queues, Resync), serialization
 tests/               — integration tests (real aria2c when available)
 ```
@@ -394,7 +394,7 @@ tests/               — integration tests (real aria2c when available)
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/api/health` | `{ok, aria2:{connected, version}}` — no auth; used by `ariawebui healthcheck` |
+| GET | `/api/health` | `{ok, aria2:{connected, version}}` — used by `ariawebui healthcheck` |
 | GET | `/api/overview` | global stats (speeds, counts, `queuePaused`, `aria2Connected`, `effectiveDownloadLimit`, `effectiveUploadLimit`, `effectiveStopDownloads`) |
 | GET | `/api/jobs?status=…&queueId=…` | list jobs (`active` = scheduled+queued+downloading+paused; `history` = completed+failed+canceled); optional `queueId` filter |
 | POST | `/api/jobs` | create. JSON `{kind: "uri"\|"magnet", uris: [..], dir?, queueId?, options?, scheduledAt?, repeat?, timezone?}` or `multipart/form-data` (`kind=torrent\|metalink`, `file`, optional `dir`, `queueId`, `options` (JSON string), `scheduledAt`, `repeat`, `timezone`). `queueId` defaults to `default`; unknown → 400. Returns created job. |
@@ -417,7 +417,6 @@ tests/               — integration tests (real aria2c when available)
 | GET/PUT | `/api/settings` | read/write settings; live-apply via `changeGlobalOption`; overall limits are the fallback for speed rules |
 | POST | `/api/aria2/restart` | gracefully stop and respawn the supervised `aria2c` child; jobs reconcile and saved settings/speed rules re-apply |
 | GET | `/api/events` | SSE stream: `event: snapshot` (`{jobs, overview, queues}` full), then `jobs`, `stats`, `queues`, `resync` |
-| POST | `/api/auth/login` \| `logout` | session cookie when `APP_PASSWORD` set |
 
 **Input rules:** batch add in the UI = one POST per line item; one POST with an array of mirrors = one job with multiple `uris`. Reject unknown option keys; whitelist per-download options. Torrent/metalink uploads ≤ 10 MB and validated minimally (bencode `d` prefix for torrents). Multipart body limit set in axum (`DefaultBodyLimit`).
 
@@ -441,7 +440,7 @@ Re-apply effective settings (including the active speed rule) on boot and after 
 
 SPA: a dark download console with a left sidebar and one main downloads table. Keep it genuinely simple; this is a homelab tool. Icons come from `lucide-react` and styles from Tailwind v4 compiled into the bundle — nothing is fetched from a CDN, so the UI works fully air-gapped.
 
-- **Sidebar (left, full height; off-canvas drawer below `xl`):** AriaWebUI logo, live download/upload speeds and connection state, the queue list in dispatch order with per-queue counts, drag-and-drop plus up/down arrow reordering, and a `+` ("Manage queues") button, and Settings / Logout at the bottom. Clicking a queue selects it as the *active queue*. A queue shows a spinner when it is running (`!paused && openNow`), a stop glyph when stopped, and a clock when outside its window.
+- **Sidebar (left, full height; off-canvas drawer below `xl`):** AriaWebUI logo, live download/upload speeds and connection state, the queue list in dispatch order with per-queue counts, drag-and-drop plus up/down arrow reordering, and a `+` ("Manage queues") button, and Settings at the bottom. Clicking a queue selects it as the *active queue*. A queue shows a spinner when it is running (`!paused && openNow`), a stop glyph when stopped, and a clock when outside its window.
 - **Top bar:** active queue name and status pill, **Clear completed** (confirmation with optional "also delete files" for completed jobs in the active queue), a **Start queue / Stop queue** button for the active queue (start/stop that queue), a **Stop all** button (stop the queue and immediately pause every actively downloading job in it), and **Add download**. Global queue-paused, active-queue-stopped, and disconnected banners appear above the table; the stopped banner explains that individual jobs can still be started from the table.
 - **Downloads table (active queue only):** columns `Type | Filename | Progress | Source | Download speed | Upload speed | Actions`. Type distinguishes Magnet, Direct, Torrent and Metalink (magnet detection is case-insensitive); Filename shows status and a details toggle; Progress shows a bar + percentage; Source shows the magnet/server link; Actions are Start (resume paused, start-now queued/scheduled, retry failed/canceled — works even when the queue is stopped), Stop (pause downloading, cancel queued/scheduled), Delete (inline confirmation with optional "also delete files"), queued ↑/↓ reorder controls, and the details toggle.
   - Column order is user-changeable: drag table headers, or use the left/right buttons in the **Columns** popover. Order is stored in the `awui_columns` cookie for that browser.
@@ -451,7 +450,7 @@ SPA: a dark download console with a left sidebar and one main downloads table. K
 - **Add download dialog:** paste URLs/magnets one per line or upload `.torrent`/`.metalink`; queue (pre-selected to the active queue), folder, speed limit, start time + repeat.
 - **Settings dialog:** **General** (the settings table above; save applies live; clarifies overall limits are the speed-rule fallback; includes a confirmed **Restart aria2** action that gracefully respawns the child process) and **Bandwidth rules** (time-of-day speed rules: create/edit/reorder/delete, enable toggles, optional "Stop all downloads completely during this window" toggle, active rule + effective limits or stopped badge, fallback hint).
 - **Queue management dialog:** create/rename/reorder queues (new queues are created stopped), per-queue cap, start/stop, window editor (times, day checkboxes, IANA timezone), delete with required "move jobs to" selector when non-empty. `openNow`/`nextChangeAt` are refreshed with one `setTimeout` per queue, never an interval.
-- **State:** fetch initial `/api/jobs` + `/api/overview` + `/api/queues`; subscribe to `EventSource('/api/events')` (`snapshot` sets jobs/overview/queues, `jobs` merges, `queues` replaces the queue list, `stats` updates overview, `resync`/reconnect refetches snapshot). On `401` show login screen. No polling timer.
+- **State:** fetch initial `/api/jobs` + `/api/overview` + `/api/queues`; subscribe to `EventSource('/api/events')` (`snapshot` sets jobs/overview/queues, `jobs` merges, `queues` replaces the queue list, `stats` updates overview, `resync`/reconnect refetches snapshot). No login screen and no polling timer.
 - **Formats:** bytes → human units, speed → `/s`, durations, local timezone for schedules with an explicit hint ("starts 21 Dec, 14:00 local"). Send `timezone` on schedule create/edit.
 - **Perf:** memoize job rows (`React.memo`) keyed by job id + updated fields so the 1 s stream only re-renders active rows.
 - **Vite dev proxy:** `/api` → `http://127.0.0.1:8000`. Tailwind v4 via `@tailwindcss/vite`.
@@ -545,7 +544,6 @@ services:
       - ./downloads:/downloads  # downloaded files
     environment:
       - TZ=UTC
-      - APP_PASSWORD=change-me  # leave unset to disable auth (trusted LAN only)
       - MAX_CONCURRENT_DOWNLOADS=3
     restart: unless-stopped
     healthcheck:
@@ -576,12 +574,12 @@ services:
 ## 11. Security
 
 - Only port 8080 exposed; RPC secret is auto-generated and never leaves the container.
-- If `APP_PASSWORD` is set: compare in constant time (`subtle`), issue a random 32-byte session token kept in an in-memory `HashSet` (lost on restart → re-login, fine) in an `HttpOnly; SameSite=Lax; Path=/` cookie (add `Secure` when `APP_COOKIE_SECURE=1`), gate all `/api/*` except `/api/health` and `/api/auth/login`, including `/api/events`. No password set → allow everything but log a startup warning.
-- State-changing requests require `Content-Type: application/json` or multipart (blocks trivial cross-site form CSRF); SameSite=Lax cookie is the second layer.
-- Anyone who can reach the UI can make the container fetch arbitrary URLs and write files under `/downloads` — inherent to a downloader; keep auth on for anything internet-facing and say so in user docs.
+- There is no authentication or login gate: all `/api/*` routes are open. Run it only on a trusted network or behind your own authenticating reverse proxy.
+- State-changing requests require `Content-Type: application/json` or multipart (blocks trivial cross-site form CSRF).
+- Anyone who can reach the UI can make the container fetch arbitrary URLs and write files under `/downloads` — inherent to a downloader; keep it off the public internet.
 - Path safety: `dir` and `out` validated; file deletion only touches paths resolved inside `/downloads`. Never accept arbitrary aria2 RPC option bags from the client.
 - Uploaded torrents are parsed only by aria2; enforce size limits and store under generated filenames.
-- Don't echo the RPC secret, password, or full aria2 options in logs or API responses.
+- Don't echo the RPC secret or full aria2 options in logs or API responses.
 - Bind the web server to `0.0.0.0:8080` inside the container (required for Docker port publishing) and ensure aria2 stays on `127.0.0.1`.
 
 ---
@@ -603,7 +601,7 @@ services:
 2. **M1 — Jobs core.** DB + migrations, RPC client + gateway, create/list/patch/delete, adaptive poller, pause/resume/cancel/retry for URI/magnet/torrent/metalink. Verify with curl and check files land in `/downloads`.
 3. **M2 — App queue.** Dispatcher task, position ordering, `/api/queue/order`, global queue pause, concurrency limit. Integration test with `maxConcurrent=1`.
 4. **M3 — Scheduler.** `scheduled_at` + `timezone`, `daily`/`weekly` repeat via `chrono-tz`, start-now, edit schedule, missed-run rules, restart test.
-5. **M4 — Frontend.** Add box, Active/Queue/Scheduled/History/Settings tabs, SSE live updates, login screen if enabled, responsive basics.
+5. **M4 — Frontend.** Add box, Active/Queue/Scheduled/History/Settings tabs, SSE live updates, responsive basics.
 6. **M5 — Hardening & docs.** Restart reconciliation tests, auth, settings re-apply on boot, non-root volumes, user-facing README section (quick start, env vars, volume perms, BT ports), error surfacing polish, CI with size gate, verify resource budget in §5.
 
 Each milestone should leave the container runnable.
@@ -618,7 +616,6 @@ Each milestone should leave the container runnable.
 - [x] Restarting mid-download resumes the partial HTTP download (no restart from zero) and does not duplicate or lose jobs.
 - [x] Failed job shows aria2 `errorCode`/`errorMessage` in History; Retry succeeds; Cancel removes from aria2 and frees the slot.
 - [x] Settings changes apply without restart and survive a restart.
-- [x] `APP_PASSWORD` set → API and SSE require login; unset → works out of the box with a logged warning.
 - [x] **Resource budget verified:** image ≤ 60 MB on disk, idle container RSS ≤ 45 MB, idle CPU ~0.0 %, no `python`/`node` in the final image, `ariawebui healthcheck` passes.
 - [x] No unhandled exceptions in logs after the full test pass; container healthy per Docker healthcheck.
 

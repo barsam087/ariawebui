@@ -14,7 +14,7 @@ use rusqlite::Connection;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use tracing::{error, info, warn};
+use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
@@ -67,9 +67,6 @@ async fn run_serve() -> anyhow::Result<()> {
     let gateway =
         Arc::new(RealAria2::new(config.rpc_port, secret.clone()).map_err(|e| anyhow::anyhow!(e))?);
     let state = AppState::new(conn, gateway.clone(), config.clone());
-    if state.auth.password.is_none() {
-        warn!("APP_PASSWORD is not set: the API is unauthenticated; use only on a trusted LAN");
-    }
 
     let child =
         process::spawn_aria2(&config, &secret).context("spawning aria2c (is it on PATH?)")?;

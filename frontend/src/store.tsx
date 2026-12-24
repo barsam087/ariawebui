@@ -8,16 +8,13 @@ import {
   useRef,
   type ReactNode,
 } from 'react';
-import { ApiError, api, fetchSnapshot, setUnauthorizedHandler } from './api';
+import { fetchSnapshot } from './api';
 import type { Job, JobsDelta, Overview, Queue, QueuesDelta, Snapshot } from './types';
-
-export type AuthState = 'loading' | 'ok' | 'needsLogin';
 
 export interface AppState {
   jobs: Record<string, Job>;
   queues: Queue[];
   overview: Overview;
-  auth: AuthState;
   connected: boolean;
 }
 
@@ -38,7 +35,6 @@ const initialState: AppState = {
   jobs: {},
   queues: [],
   overview: EMPTY_OVERVIEW,
-  auth: 'loading',
   connected: false,
 };
 
@@ -47,7 +43,6 @@ type Action =
   | { type: 'delta'; delta: JobsDelta }
   | { type: 'queues'; queues: Queue[] }
   | { type: 'overview'; overview: Overview }
-  | { type: 'auth'; auth: AuthState }
   | { type: 'connected'; connected: boolean };
 
 function reducer(state: AppState, action: Action): AppState {
@@ -77,8 +72,6 @@ function reducer(state: AppState, action: Action): AppState {
       return { ...state, queues: action.queues };
     case 'overview':
       return { ...state, overview: action.overview };
-    case 'auth':
-      return { ...state, auth: action.auth, connected: action.auth === 'ok' ? state.connected : false };
     case 'connected':
       return state.connected === action.connected ? state : { ...state, connected: action.connected };
     default:
@@ -89,8 +82,6 @@ function reducer(state: AppState, action: Action): AppState {
 interface StoreValue {
   state: AppState;
   refresh: () => Promise<void>;
-  logout: () => Promise<void>;
-  markLoggedIn: () => void;
 }
 
 const StoreContext = createContext<StoreValue | null>(null);
@@ -99,58 +90,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, initialState);
   const esRef = useRef<EventSource | null>(null);
   const hadErrorRef = useRef(false);
-  const authRef = useRef<AuthState>('loading');
-  authRef.current = state.auth;
 
   const refresh = useCallback(async () => {
     try {
       const snapshot = await fetchSnapshot();
       dispatch({ type: 'snapshot', snapshot });
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        dispatch({ type: 'auth', auth: 'needsLogin' });
-      }
+    } catch {
+      // errors surface through the disconnected banner; SSE reconnect resyncs
     }
-  }, []);
-
-  useEffect(() => {
-    setUnauthorizedHandler(() => {
-      if (authRef.current === 'ok') dispatch({ type: 'auth', auth: 'needsLogin' });
-    });
-    return () => setUnauthorizedHandler(null);
-  }, []);
-
-  // Initial auth probe: /api/overview returns 401 when a password session is required.
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .overview()
-      .then((overview) => {
-        if (cancelled) return;
-        dispatch({ type: 'overview', overview });
-        dispatch({ type: 'auth', auth: 'ok' });
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        if (err instanceof ApiError && err.status === 401) {
-          dispatch({ type: 'auth', auth: 'needsLogin' });
-        } else {
-          // Backend unreachable: still enter the app so the reconnect banner shows.
-          dispatch({ type: 'auth', auth: 'ok' });
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
   }, []);
 
   // SSE connection lifecycle (no polling timers anywhere).
   useEffect(() => {
-    if (state.auth !== 'ok') {
-      esRef.current?.close();
-      esRef.current = null;
-      return;
-    }
     let disposed = false;
     void refresh();
     const es = new EventSource('/api/events', { withCredentials: true });
@@ -204,8 +155,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (disposed) return;
       hadErrorRef.current = true;
       dispatch({ type: 'connected', connected: false });
-      // Probe auth: a 401 flips the app to the login screen via the unauthorized handler.
-      api.overview().catch(() => undefined);
     };
 
     return () => {
@@ -213,25 +162,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       es.close();
       if (esRef.current === es) esRef.current = null;
     };
-  }, [state.auth, refresh]);
+  }, [refresh]);
 
-  const logout = useCallback(async () => {
-    try {
-      await api.logout();
-    } catch {
-      // session may already be gone
-    }
-    dispatch({ type: 'auth', auth: 'needsLogin' });
-  }, []);
-
-  const markLoggedIn = useCallback(() => {
-    dispatch({ type: 'auth', auth: 'ok' });
-  }, []);
-
-  const value = useMemo<StoreValue>(
-    () => ({ state, refresh, logout, markLoggedIn }),
-    [state, refresh, logout, markLoggedIn],
-  );
+  const value = useMemo<StoreValue>(() => ({ state, refresh }), [state, refresh]);
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
 }

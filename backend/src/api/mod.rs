@@ -1,4 +1,4 @@
-pub mod auth;
+pub mod csrf;
 pub mod events;
 pub mod jobs;
 pub mod queue;
@@ -56,12 +56,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/settings", get(settings::get).put(settings::update))
         .route("/events", get(events::events))
-        .route("/auth/login", post(auth::login))
-        .route("/auth/logout", post(auth::logout))
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            auth::auth_middleware,
-        ))
+        .layer(middleware::from_fn(csrf::csrf_middleware))
         .layer(DefaultBodyLimit::max(BODY_LIMIT));
 
     let index = state.config.static_dir.join("index.html");

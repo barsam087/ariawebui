@@ -21,12 +21,6 @@ export class ApiError extends Error {
   }
 }
 
-type UnauthorizedHandler = () => void;
-let onUnauthorized: UnauthorizedHandler | null = null;
-export function setUnauthorizedHandler(fn: UnauthorizedHandler | null) {
-  onUnauthorized = fn;
-}
-
 async function parseError(resp: Response): Promise<ApiError> {
   let code = 'http_error';
   let message = `Request failed (${resp.status})`;
@@ -52,7 +46,6 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   const resp = await fetch(path, { ...init, headers, credentials: 'same-origin' });
   if (!resp.ok) {
     const err = await parseError(resp);
-    if (resp.status === 401) onUnauthorized?.();
     throw err;
   }
   if (resp.status === 204) return undefined as T;
@@ -140,9 +133,6 @@ export const api = {
       body: JSON.stringify({ ids }),
     }),
   activeSpeedRule: () => apiFetch<EffectiveLimits>('/api/speed-rules/active'),
-  login: (password: string) =>
-    apiFetch<void>('/api/auth/login', { method: 'POST', body: JSON.stringify({ password }) }),
-  logout: () => apiFetch<void>('/api/auth/logout', { method: 'POST', body: '{}' }),
 };
 
 export async function fetchSnapshot(): Promise<Snapshot> {

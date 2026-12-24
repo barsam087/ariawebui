@@ -63,8 +63,6 @@ impl AppProc {
             .env("STATIC_DIR", static_dir)
             .env("MAX_CONCURRENT_DOWNLOADS", "1")
             .env("RUST_LOG", "info")
-            .env_remove("APP_PASSWORD")
-            .env_remove("APP_COOKIE_SECURE")
             .env_remove("ARIA2_RPC_SECRET")
             .stdin(Stdio::null())
             .stdout(Stdio::from(out_log))

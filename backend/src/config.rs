@@ -7,10 +7,8 @@ pub struct Config {
     pub download_dir: PathBuf,
     pub static_dir: PathBuf,
     pub max_concurrent: u32,
-    pub app_password: Option<String>,
     pub rpc_port: u16,
     pub rpc_secret: Option<String>,
-    pub cookie_secure: bool,
     pub poll_interval_ms: u64,
 }
 
@@ -34,13 +32,10 @@ impl Config {
             ),
             static_dir: PathBuf::from(env_nonempty("STATIC_DIR").unwrap_or("/app/static".into())),
             max_concurrent,
-            app_password: env_nonempty("APP_PASSWORD"),
             rpc_port: env_nonempty("ARIA2_RPC_PORT")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(6800),
             rpc_secret: env_nonempty("ARIA2_RPC_SECRET"),
-            cookie_secure: env_nonempty("APP_COOKIE_SECURE")
-                .is_some_and(|v| v == "1" || v == "true"),
             poll_interval_ms: 1000,
         }
     }
@@ -53,10 +48,8 @@ impl Config {
             download_dir,
             static_dir: PathBuf::from("/nonexistent-static"),
             max_concurrent: 3,
-            app_password: None,
             rpc_port,
             rpc_secret: Some("test-secret".into()),
-            cookie_secure: false,
             poll_interval_ms: 50,
         }
     }
@@ -81,6 +74,5 @@ mod tests {
         assert_eq!(c.rpc_port, 1234);
         assert_eq!(c.db_path(), PathBuf::from("/tmp/c/app.db"));
         assert_eq!(c.uploads_dir(), PathBuf::from("/tmp/c/uploads"));
-        assert!(!c.cookie_secure);
     }
 }

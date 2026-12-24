@@ -25,8 +25,8 @@ docker compose up -d --build
 docker compose ps           # wait for "healthy"
 ```
 
-Open **http://localhost:8080** (change `APP_PASSWORD` in `docker-compose.yml`
-before exposing it to anything but your own machine — see [Security](#8-security)).
+Open **http://localhost:8080** (see [Security](#8-security) before exposing it
+to anything but your own machine).
 
 Check health from the host:
 
@@ -58,8 +58,6 @@ compose service.
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `APP_PORT` | `8080` | Port the web UI/API listens on **inside** the container. Change the compose port mapping if you want a different host port. |
-| `APP_PASSWORD` | *(unset)* | Enables the single-user login gate. Unset = every API/SSE call is allowed (the app logs a startup warning). |
-| `APP_COOKIE_SECURE` | *(unset)* | Set to `1` (or `true`) to add the `Secure` attribute to the session cookie. Use when the UI is served over HTTPS (e.g. behind a reverse proxy). |
 | `MAX_CONCURRENT_DOWNLOADS` | `3` | Initial concurrency limit (1–64) used only when the database is first created. Afterwards edit **Settings → Max concurrent downloads**. |
 | `CONFIG_DIR` | `/config` | State directory: `app.db`, `uploads/`, `.rpc-secret`, optional `aria2.conf`, `aria2.log`. |
 | `DOWNLOAD_DIR` | `/downloads` | Root directory for all downloaded files. Job subdirectories are created under it. |
@@ -336,9 +334,7 @@ All responses are JSON unless noted. Errors use
 
 | Method & path | Purpose |
 |---------------|---------|
-| `GET /api/health` | Public health: `{ok, aria2:{connected, version}}` (`200`, or `503` with `ok:false` when aria2 is unreachable); always reachable without login. |
-| `POST /api/auth/login` | `{"password":"..."}` → sets `ariawebui_session` cookie; `401` on failure (250 ms delay). |
-| `POST /api/auth/logout` | Clears the caller's session cookie and invalidates that token. |
+| `GET /api/health` | Health: `{ok, aria2:{connected, version}}` (`200`, or `503` with `ok:false` when aria2 is unreachable). |
 | `GET /api/overview` | Speeds, active/waiting/stopped counts, `queuePaused`, `aria2Connected`, `effectiveDownloadLimit`, `effectiveUploadLimit`, `effectiveStopDownloads`. |
 | `GET /api/jobs[?status=...&queueId=...]` | List jobs (live fields included while downloading); optional queue filter. |
 | `POST /api/jobs` | Create URI/magnet job (`application/json`) or `.torrent`/`.metalink` upload (`multipart/form-data`). Accepts optional `queueId` (default `default`; unknown → 400). |
@@ -362,36 +358,32 @@ All responses are JSON unless noted. Errors use
 | `POST /api/aria2/restart` | Gracefully stop and respawn the supervised `aria2c` process; returns `{"ok":true}` immediately and reconciles jobs/settings asynchronously. |
 | `GET /api/events` | SSE stream: `snapshot` (`{jobs, overview, queues}`), `jobs`, `stats`, `queues`, `resync` events. |
 
-When `APP_PASSWORD` is set, every `/api/*` route except `/api/health` and
-`/api/auth/login` requires a valid session cookie (including `/api/events`).
-State-changing requests (`POST`/`PUT`/`PATCH`/`DELETE`) must send
-`Content-Type: application/json` or `multipart/form-data`, otherwise they are
-rejected with `400` — a basic CSRF guard on top of `SameSite=Lax`.
+All API and SSE routes are open; there is no login gate. State-changing
+requests (`POST`/`PUT`/`PATCH`/`DELETE`) must send `Content-Type:
+application/json` or `multipart/form-data`, otherwise they are rejected with
+`400` — a basic CSRF guard.
 
-Example with auth enabled:
+Example:
 
 ```bash
-curl -i -c cookies.txt -H 'Content-Type: application/json' \
-  -d '{"password":"change-me"}' http://localhost:8080/api/auth/login
-curl -b cookies.txt http://localhost:8080/api/jobs
-curl -i -b cookies.txt -X POST -H 'Content-Type: application/json' \
-  -d '{}' http://localhost:8080/api/auth/logout
+curl http://localhost:8080/api/jobs
+curl -H 'Content-Type: application/json' -d '{}' \
+  -X POST http://localhost:8080/api/queue/pause
 ```
 
 ---
 
 ## 8. Security
 
-- **Set `APP_PASSWORD`** before exposing the UI beyond your own machine, and put
-  it behind an HTTPS reverse proxy with `APP_COOKIE_SECURE=1` if it leaves your
-  LAN. The password is compared in constant time; sessions are random 32-byte
-  tokens held in memory only — restarting the container logs everyone out.
+- **No login gate**: anyone who can reach the container can use the UI and API.
+  Keep it on your local machine or trusted LAN, or put it behind your own
+  authenticating reverse proxy (with HTTPS) if it leaves your LAN.
 - Anyone who can use the UI can make the container fetch arbitrary URLs and write
   files under `/downloads`. That is inherent to a downloader; treat access as
   shell-adjacent.
 - Only port `8080` is published. aria2 RPC is bound to `127.0.0.1` inside the
-  container with a generated secret kept in `/config/.rpc-secret`; neither the
-  secret nor the password is ever logged or returned by the API.
+  container with a generated secret kept in `/config/.rpc-secret`; the secret is
+  never logged or returned by the API.
 - The API never accepts raw aria2 option bags: only a whitelist of per-job options
   and global settings is allowed. Paths (`dir`, `out`, delete targets) are
   validated to stay inside `/downloads`.
@@ -410,11 +402,9 @@ curl -i -b cookies.txt -X POST -H 'Content-Type: application/json' \
 | Container is `unhealthy` | Check `docker compose logs ariawebui`; ensure `APP_PORT` matches the published port and the port is not in use. `ariawebui healthcheck` probes `127.0.0.1:$APP_PORT/api/health`. |
 | `permission denied` creating `app.db` or downloads | Bind mounts must be writable by uid 1000: `sudo chown -R 1000:1000 ./config ./downloads`, or use named volumes. |
 | UI loads but "aria2 offline" | Another process on the host/network namespace is using `ARIA2_RPC_PORT` (default 6800) inside the container (rare); check logs for `aria2c exited unexpectedly`. The supervisor retries with backoff. |
-| 401 on every request after restart | With `APP_PASSWORD` set, sessions are in-memory: simply log in again. |
 | A scheduled job did not start at the exact second | It becomes `queued` on time, but automatic starts require an open queue (started and inside any schedule window), free queue/global slots, and the global queue not paused. New queues start stopped: press **Start queue**, or press **Start** on that individual job to run it anyway. |
 | Torrent shows no peers | Outbound peer traffic works without extra config; uncomment the BT port lines in `docker-compose.yml` for inbound peers and set `listen-port`/`dht-listen-port` in `/config/aria2.conf`. |
 | Failed download | Expand the row for aria2's `errorCode` and `errorMessage`; fix the source (e.g. 404/dead URL) and press **Start** (Retry). |
-| Forgot password | Edit `APP_PASSWORD` in `docker-compose.yml` (or unset it) and `docker compose up -d`. |
 | Need to start over | `docker compose down`, delete `./config` (and optionally `./downloads`), `docker compose up -d`. |
 
 ---
@@ -449,9 +439,8 @@ curl -i -b cookies.txt -X POST -H 'Content-Type: application/json' \
   rules store an IANA timezone and resolve times server-side with `chrono-tz`;
   DST gaps shift forward and ambiguous times pick the earlier instant. For
   windows crossing midnight, the day list refers to the start day.
-- **Single user, single replica**: sessions and the login rate-limit-free simple
-  gate are designed for one person on a trusted network; there is no multi-user
-  isolation or horizontal scaling.
+- **Single user, single replica**: designed for one person on a trusted network;
+  there is no multi-user isolation, authentication, or horizontal scaling.
 - **Restart behavior**: a job that was `paused` when the container stopped comes
   back as `queued` and resumes from partial data on disk. Jobs that were
   `downloading` keep partial files via aria2's `*.aria2` control files
