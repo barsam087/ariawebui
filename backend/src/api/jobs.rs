@@ -1,8 +1,8 @@
 use crate::errors::AppError;
 use crate::models::{Kind, Repeat};
 use crate::services::jobs::{
-    self, JobPatch, NewJob, Upload, create_job, delete_job, list_jobs, patch_job, pause_job,
-    resume_job, retry_job, start_now as start_now_service,
+    self, JobPatch, NewJob, Upload, clear_completed_jobs, create_job, delete_job, list_jobs,
+    patch_job, pause_job, resume_job, retry_job, start_now as start_now_service,
 };
 use crate::state::AppState;
 use axum::Json;
@@ -269,6 +269,26 @@ pub async fn start_now(
     Path(id): Path<String>,
 ) -> Result<Json<crate::models::Job>, AppError> {
     Ok(Json(start_now_service(&state, &id)?))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearCompletedBody {
+    #[serde(default)]
+    pub queue_id: Option<String>,
+    #[serde(default)]
+    pub delete_files: bool,
+}
+
+pub async fn clear_completed(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ClearCompletedBody>,
+) -> Result<Json<Value>, AppError> {
+    let (removed, files) =
+        clear_completed_jobs(&state, body.queue_id.as_deref(), body.delete_files).await?;
+    Ok(Json(
+        serde_json::json!({ "ok": true, "removed": removed, "filesDeleted": files }),
+    ))
 }
 
 #[derive(Deserialize, Default)]

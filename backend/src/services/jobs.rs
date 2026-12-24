@@ -765,6 +765,32 @@ pub async fn delete_job(
     Ok(deleted)
 }
 
+/// Remove every completed job (optionally scoped to one queue), returning the
+/// number removed and any files deleted from disk.
+pub async fn clear_completed_jobs(
+    state: &AppState,
+    queue_id: Option<&str>,
+    delete_files: bool,
+) -> Result<(usize, Vec<String>), AppError> {
+    let completed = {
+        let db = lock_db(&state.db)?;
+        if let Some(qid) = queue_id
+            && db::get_queue(&db, qid)?.is_none()
+        {
+            return Err(AppError::NotFound);
+        }
+        db::list_jobs_filtered(&db, Some("completed"), queue_id)?
+    };
+    let mut removed = 0usize;
+    let mut files_deleted = Vec::new();
+    for job in completed {
+        let deleted = delete_job(state, &job.id, delete_files).await?;
+        removed += 1;
+        files_deleted.extend(deleted);
+    }
+    Ok((removed, files_deleted))
+}
+
 pub async fn update_settings(
     state: &AppState,
     partial: SettingsPatch,
