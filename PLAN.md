@@ -82,6 +82,7 @@ Reference README Â§8.2. Exact bodies:
 | `PUT /api/queue/order` | `{ "ids": ["..."] }` must be a permutation of **all** currently `queued` job ids â†’ else 400 `bad_request`. Rewrites positions in order. |
 | `POST /api/queue/pause` / `resume` | empty body â†’ sets `settings.queuePaused`. |
 | `GET /api/settings` / `PUT /api/settings` | `{ "maxConcurrent": 3, "maxOverallDownloadLimit": 0, "maxOverallUploadLimit": 0, "seedTime": 0, "queuePaused": false, "split": 5, "maxConnectionPerServer": 5 }` â€” PUT accepts a partial object. |
+| `POST /api/aria2/restart` | empty body → `{ "ok": true }`; asks the supervisor to gracefully respawn `aria2c` (409 while shutting down). |
 | `GET /api/overview` | `Overview` (same shape as SSE `stats`). |
 | `GET /api/health` | `200 {"ok":true,"aria2":{"connected":true,"version":"1.37.0"}}` or `503 {"ok":false,"aria2":{"connected":false,"version":null}}`. **No auth.** |
 | `POST /api/auth/login` | `{ "password": "..." }` â†’ 204 + `Set-Cookie`; 401 on mismatch. `POST /api/auth/logout` â†’ 204 + clear cookie. |

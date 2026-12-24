@@ -57,6 +57,8 @@ export function SettingsTab() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [confirmRestart, setConfirmRestart] = useState(false);
+  const [restarting, setRestarting] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -145,6 +147,20 @@ export function SettingsTab() {
       push(`Save failed: ${message}`, 'error');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleRestart = async () => {
+    if (restarting) return;
+    setRestarting(true);
+    try {
+      await api.restartAria2();
+      setConfirmRestart(false);
+      push('aria2 restart requested; downloads resume after reconciliation.', 'success');
+    } catch (err) {
+      push(`Restart failed: ${err instanceof ApiError ? err.message : 'Network error'}`, 'error');
+    } finally {
+      setRestarting(false);
     }
   };
 
@@ -369,6 +385,45 @@ export function SettingsTab() {
             <p className="mt-1 text-xs text-muted">minutes · 0 = no seeding</p>
           </div>
         </div>
+      </div>
+
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line px-4 py-3">
+        <div>
+          <p className="text-sm font-semibold text-ink">Restart aria2</p>
+          <p className="text-xs leading-5 text-muted">
+            Gracefully stops and respawns the aria2 process. Active downloads pause briefly and
+            resume automatically; saved settings are re-applied.
+          </p>
+        </div>
+        {confirmRestart ? (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={restarting}
+              onClick={() => void handleRestart()}
+            >
+              {restarting ? 'Restarting…' : 'Confirm restart'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={restarting}
+              onClick={() => setConfirmRestart(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="btn"
+            disabled={restarting}
+            onClick={() => setConfirmRestart(true)}
+          >
+            Restart aria2
+          </button>
+        )}
       </div>
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">

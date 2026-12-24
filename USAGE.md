@@ -84,6 +84,11 @@ Runtime settings (**Settings** dialog in the sidebar, or `GET/PUT /api/settings`
 Settings are stored in SQLite, survive restarts, and are pushed to aria2 on boot
 and after every aria2 respawn.
 
+**Restart aria2** in the Settings dialog (or `POST /api/aria2/restart`) gracefully
+stops and respawns the `aria2c` child without restarting the app/container.
+Running downloads pause briefly and resume from their control files, jobs are
+reconciled, and saved settings/speed rules are re-applied.
+
 ---
 
 ## 3. Volumes & permissions
@@ -322,6 +327,7 @@ All responses are JSON unless noted. Errors use
 | `PUT /api/speed-rules/order` | `{"ids":[...]}` — permutation of all rule ids, sets evaluation order. |
 | `GET /api/speed-rules/active` | Current `{downloadLimit, uploadLimit, ruleId}`. |
 | `GET /api/settings`, `PUT /api/settings` | Read / partially update runtime settings; overall limits are the fallback for bandwidth rules. |
+| `POST /api/aria2/restart` | Gracefully stop and respawn the supervised `aria2c` process; returns `{"ok":true}` immediately and reconciles jobs/settings asynchronously. |
 | `GET /api/events` | SSE stream: `snapshot` (`{jobs, overview, queues}`), `jobs`, `stats`, `queues`, `resync` events. |
 
 When `APP_PASSWORD` is set, every `/api/*` route except `/api/health` and

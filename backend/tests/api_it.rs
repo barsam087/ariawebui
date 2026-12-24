@@ -766,6 +766,31 @@ async fn settings_apply_live_and_persist() {
 }
 
 #[tokio::test]
+async fn aria2_restart_request_notifies_supervisor() {
+    let env = TestEnv::new(None).await;
+    let (st, v, _) = env
+        .req(Method::POST, "/api/aria2/restart", Some(json!({})))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["ok"], true);
+    let notified = tokio::time::timeout(
+        std::time::Duration::from_millis(200),
+        env.state.aria2_restart.notified(),
+    )
+    .await;
+    assert!(notified.is_ok(), "restart should notify the supervisor");
+
+    env.state
+        .shutting_down
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (st, v, _) = env
+        .req(Method::POST, "/api/aria2/restart", Some(json!({})))
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"]["code"], "invalid_state");
+}
+
+#[tokio::test]
 async fn multipart_upload_torrent_and_metalink() {
     let env = TestEnv::new(None).await;
     let boundary = "----TestBoundary123";
@@ -926,6 +951,7 @@ async fn auth_flow_cookies_and_csrf() {
         (Method::GET, "/api/settings"),
         (Method::GET, "/api/events"),
         (Method::POST, "/api/queue/pause"),
+        (Method::POST, "/api/aria2/restart"),
     ] {
         let (st, v, _) = env.req(m, p, None).await;
         assert_eq!(st, StatusCode::UNAUTHORIZED, "{p} {v}");

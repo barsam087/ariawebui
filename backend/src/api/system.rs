@@ -39,3 +39,13 @@ pub async fn health(State(state): State<Arc<AppState>>) -> Response {
 pub async fn overview(State(state): State<Arc<AppState>>) -> Result<Json<Overview>, AppError> {
     Ok(Json(state.overview()?))
 }
+
+pub async fn restart_aria2(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    if state.shutting_down.load(Ordering::SeqCst) {
+        return Err(AppError::InvalidState("server is shutting down".into()));
+    }
+    state.request_aria2_restart();
+    Ok(Json(json!({ "ok": true })))
+}

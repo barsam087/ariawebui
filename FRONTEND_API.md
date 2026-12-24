@@ -641,6 +641,13 @@ Partial body; all fields optional:
   rule (fallback = the submitted overall limits), notifies the bandwidth watcher
   and dispatcher, and emits updated overview stats.
 
+#### `POST /api/aria2/restart`
+
+Requests a graceful restart of the supervised `aria2c` process. Returns
+`{ "ok": true }` immediately; the supervisor stops the child gracefully,
+respawns it right away, and reconciles jobs/settings. Returns `409`
+(`invalid_state`) while the app is shutting down.
+
 ---
 
 ## 5. Server-Sent Events
@@ -984,6 +991,8 @@ Loads settings once on mount (local form state), separate from the store.
   - **Download speed limit — fallback** and **Upload speed limit — fallback**
     (bytes/s, `0` unlimited) with a rate hint (`≈ MiB/s · KiB/s`).
   - **Seed time** (minutes, `0` = no seeding).
+- **Restart aria2** card: inline `Restart aria2` → `Confirm restart` /
+  `Cancel`, calls `api.restartAria2()`; toast on success/error.
 - Buttons: Reset (re-fetches from server, discards edits), Save settings (PUT
   partial payload). Shows "Unsaved changes" when dirty; toast on success/error.
 

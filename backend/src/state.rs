@@ -29,6 +29,7 @@ pub struct AppState {
     pub live: Mutex<HashMap<String, LiveProgress>>,
     pub shutting_down: AtomicBool,
     pub shutdown: CancellationToken,
+    pub aria2_restart: Notify,
     pub auth: AuthState,
     pub config: Config,
     pub dispatch_lock: tokio::sync::Mutex<()>,
@@ -53,6 +54,7 @@ impl AppState {
             live: Mutex::new(HashMap::new()),
             shutting_down: AtomicBool::new(false),
             shutdown: CancellationToken::new(),
+            aria2_restart: Notify::new(),
             auth: AuthState {
                 password,
                 tokens: Mutex::new(HashSet::new()),
@@ -84,6 +86,10 @@ impl AppState {
 
     pub fn notify_bandwidth(&self) {
         self.bandwidth_notify.notify_one();
+    }
+
+    pub fn request_aria2_restart(&self) {
+        self.aria2_restart.notify_one();
     }
 
     pub fn set_aria2_connected(&self, connected: bool) {
