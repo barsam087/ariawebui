@@ -80,6 +80,11 @@ export const api = {
       `/api/jobs/${encodeURIComponent(id)}?deleteFiles=${deleteFiles}`,
       { method: 'DELETE', body: '{}' },
     ),
+  clearCompleted: (queueId: string | undefined, deleteFiles: boolean) =>
+    apiFetch<{ ok: boolean; removed: number; filesDeleted: string[] }>('/api/jobs/clear-completed', {
+      method: 'POST',
+      body: JSON.stringify({ queueId, deleteFiles }),
+    }),
   // Queues
   queues: () => apiFetch<Queue[]>('/api/queues'),
   createQueue: (body: CreateQueueJson) =>

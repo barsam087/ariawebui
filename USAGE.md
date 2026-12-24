@@ -162,8 +162,10 @@ enable-dht=true
   inside its window) shows a spinner, a stopped queue a stop glyph, and a queue
   outside its window a clock. On narrow screens the sidebar opens from the menu
   button.
-- **Top bar**: active queue name and status, **Start queue / Stop queue** to
-  start or stop the active queue, and **Add download**. A banner offers
+- **Top bar**: active queue name and status, **Clear completed** (asks for
+  confirmation and can also remove files from disk) to remove completed
+  downloads from the active queue, **Start queue / Stop queue** to start or
+  stop the active queue, and **Add download**. A banner offers
   **Resume all** when the global queue pause is on, explains that individual
   downloads can still be started while the active queue is stopped, and warns
   when live updates disconnect.
@@ -314,6 +316,7 @@ All responses are JSON unless noted. Errors use
 | `POST /api/jobs` | Create URI/magnet job (`application/json`) or `.torrent`/`.metalink` upload (`multipart/form-data`). Accepts optional `queueId` (default `default`; unknown → 400). |
 | `PATCH /api/jobs/{id}` | Edit queued/scheduled job: `dir`, `options`, `scheduledAt`, `repeat`, `timezone`, `queueId` (queue changes only while scheduled/queued); explicit `null` clears where allowed. |
 | `DELETE /api/jobs/{id}[?deleteFiles=true]` | Remove a job; optionally delete its files under `/downloads`. |
+| `POST /api/jobs/clear-completed` | Body `{queueId?, deleteFiles?}`: remove completed jobs (optionally from one queue); returns `{ok, removed, filesDeleted}`. |
 | `POST /api/jobs/{id}/pause\|resume\|cancel\|retry\|start-now` | Job actions (body `{}`). `start-now`/`resume` run that one job even while its queue is stopped/closed, subject to caps and the global pause. |
 | `GET/POST /api/queues` | List queues ordered by `position, id` / create `{name, maxConcurrent?, schedule?}` (`201`; duplicate name → `409`); new queues are created stopped (`paused: true`). |
 | `PATCH/DELETE /api/queues/{id}` | Patch `name` / `maxConcurrent` (`null` = inherit global) / `schedule` (`null` clears). Delete requires `?moveTo=<queueId>` while non-empty; Default queue → `409`. |

@@ -936,6 +936,94 @@ async fn delete_job_and_optional_files() {
 }
 
 #[tokio::test]
+async fn clear_completed_jobs_scoped_to_queue_and_optional_files() {
+    let env = TestEnv::new(None).await;
+
+    // Completed job in the default queue.
+    let done = env.create_uri(vec!["http://example.com/done.bin"]).await;
+    env.dispatch().await;
+    env.fake.complete("gid1", 10);
+    env.poll().await;
+    let done = env.job(&done.id).await;
+    assert_eq!(done.status, Status::Completed);
+    let done_file = env.state.config.download_dir.join("done.bin");
+    std::fs::write(&done_file, b"done").unwrap();
+
+    // Completed job in another queue.
+    let night = create_queue(&env, json!({"name": "Night"})).await;
+    let (st, v) = env
+        .create_uri_full(json!({
+            "kind": "uri",
+            "uris": ["http://example.com/other.bin"],
+            "queueId": night.id,
+        }))
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let other: Job = serde_json::from_value(v).unwrap();
+    env.dispatch().await;
+    let other = env.job(&other.id).await;
+    assert_eq!(other.status, Status::Downloading);
+    let gid = env.db_job(&other.id).await.aria2_gid.expect("other gid");
+    env.fake.complete(&gid, 10);
+    env.poll().await;
+    let other = env.job(&other.id).await;
+    assert_eq!(other.status, Status::Completed);
+    let other_file = env.state.config.download_dir.join("other.bin");
+    std::fs::write(&other_file, b"other").unwrap();
+
+    // Queued job in the default queue must not be touched.
+    let queued = env.create_uri(vec!["http://example.com/queued.bin"]).await;
+    assert_eq!(queued.status, Status::Queued);
+
+    // Clear completed in the default queue, deleting files.
+    let (st, v, _) = env
+        .req(
+            Method::POST,
+            "/api/jobs/clear-completed",
+            Some(json!({"queueId": "default", "deleteFiles": true})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["removed"], 1);
+    assert_eq!(v["filesDeleted"].as_array().unwrap().len(), 1);
+    assert!(!done_file.exists());
+    assert!(other_file.exists());
+    let (_, v, _) = env.req(Method::GET, "/api/jobs", None).await;
+    let arr: Vec<Job> = serde_json::from_value(v).unwrap();
+    assert!(!arr.iter().any(|j| j.id == done.id));
+    assert!(arr.iter().any(|j| j.id == queued.id));
+    assert!(arr.iter().any(|j| j.id == other.id));
+
+    // Clear the other queue while keeping files.
+    let (st, v, _) = env
+        .req(
+            Method::POST,
+            "/api/jobs/clear-completed",
+            Some(json!({"queueId": night.id, "deleteFiles": false})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["removed"], 1);
+    assert!(v["filesDeleted"].as_array().unwrap().is_empty());
+    assert!(other_file.exists());
+    let arr: Vec<Job> = {
+        let (_, v, _) = env.req(Method::GET, "/api/jobs", None).await;
+        serde_json::from_value(v).unwrap()
+    };
+    assert!(!arr.iter().any(|j| j.id == other.id));
+
+    // Unknown queue is 404.
+    let (st, _, _) = env
+        .req(
+            Method::POST,
+            "/api/jobs/clear-completed",
+            Some(json!({"queueId": "nope"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn auth_flow_cookies_and_csrf() {
     let env = TestEnv::new(Some("s3cret")).await;
     // health is public

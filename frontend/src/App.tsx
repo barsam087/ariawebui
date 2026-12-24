@@ -9,6 +9,7 @@ import {
   Play,
   Plus,
   Square,
+  Trash2,
   WifiOff,
 } from 'lucide-react';
 import { ApiError, api } from './api';
@@ -24,7 +25,7 @@ import { toLocalString } from './format';
 import { StoreProvider, useApp } from './store';
 import type { Queue } from './types';
 
-type Dialog = 'add' | 'settings' | 'queues' | null;
+type Dialog = 'add' | 'settings' | 'queues' | 'clear-completed' | null;
 
 function Splash() {
   return (
@@ -75,6 +76,8 @@ function Shell() {
   const [queuePending, setQueuePending] = useState(false);
   const [globalPending, setGlobalPending] = useState(false);
   const [reorderingQueues, setReorderingQueues] = useState(false);
+  const [clearPending, setClearPending] = useState(false);
+  const [clearDeleteFiles, setClearDeleteFiles] = useState(false);
 
   const orderedQueues = useMemo(
     () => [...queues].sort((a, b) => a.position - b.position || a.id.localeCompare(b.id)),
@@ -145,6 +148,46 @@ function Shell() {
     },
     [reorderingQueues, push, refresh],
   );
+
+  const completedCount = useMemo(
+    () => jobs.filter((j) => j.status === 'completed').length,
+    [jobs],
+  );
+
+  const openClearCompleted = useCallback(() => {
+    setClearDeleteFiles(false);
+    setDialog('clear-completed');
+  }, []);
+
+  const clearCompleted = useCallback(async () => {
+    if (!activeQueue || clearPending) return;
+    setClearPending(true);
+    try {
+      const res = await api.clearCompleted(activeQueue.id, clearDeleteFiles);
+      const removed = res.removed;
+      const files = res.filesDeleted.length;
+      if (clearDeleteFiles) {
+        push(
+          files > 0
+            ? `Removed ${removed} completed download${removed === 1 ? '' : 's'} and ${files} file${files === 1 ? '' : 's'}.`
+            : `Removed ${removed} completed download${removed === 1 ? '' : 's'}. Files kept on disk (shared with another job, missing, or outside downloads).`,
+          files > 0 ? 'success' : 'info',
+        );
+      } else {
+        push(
+          `Removed ${removed} completed download${removed === 1 ? '' : 's'}. Files kept on disk.`,
+          'success',
+        );
+      }
+      setDialog(null);
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : 'Network error';
+      push(`Clear completed failed: ${message}`, 'error');
+      if (!(err instanceof ApiError && err.status === 401)) void refresh();
+    } finally {
+      setClearPending(false);
+    }
+  }, [activeQueue, clearPending, clearDeleteFiles, push, refresh]);
 
   const resumeGlobalQueue = useCallback(async () => {
     if (globalPending) return;
@@ -217,6 +260,20 @@ function Shell() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={!activeQueue || completedCount === 0}
+                onClick={openClearCompleted}
+                title={
+                  activeQueue
+                    ? `Remove completed downloads from “${activeQueue.name}”`
+                    : 'No active queue'
+                }
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Clear completed{completedCount > 0 ? ` (${completedCount})` : ''}
+              </button>
               <button
                 type="button"
                 className={`btn ${activeQueueIsPaused ? 'btn-primary' : ''}`}
@@ -335,6 +392,71 @@ function Shell() {
         size="3xl"
       >
         <AddDownloadForm defaultQueueId={activeQueue?.id} embedded />
+      </Modal>
+
+      <Modal
+        open={dialog === 'clear-completed'}
+        onClose={() => {
+          if (!clearPending) setDialog(null);
+        }}
+        title="Clear completed downloads?"
+        description={
+          activeQueue
+            ? `Remove completed downloads from “${activeQueue.name}”. Other downloads are not affected.`
+            : undefined
+        }
+        icon={<Trash2 className="h-4 w-4" aria-hidden="true" />}
+        size="md"
+      >
+        <div className="space-y-4 p-5">
+          <p className="text-[13px] leading-5 text-ink-2">
+            This will remove{' '}
+            <strong className="font-semibold text-ink">
+              {completedCount} completed download{completedCount === 1 ? '' : 's'}
+            </strong>{' '}
+            from {activeQueue ? <strong className="font-semibold text-ink">“{activeQueue.name}”</strong> : 'this queue'}.
+            This cannot be undone.
+          </p>
+          <div className="rounded-lg border border-berry/30 bg-berry/[0.06] px-3.5 py-3">
+            <label className="flex cursor-pointer items-center gap-2 text-[13px] leading-5 font-medium text-ink">
+              <input
+                type="checkbox"
+                className="accent-berry"
+                checked={clearDeleteFiles}
+                onChange={(e) => setClearDeleteFiles(e.target.checked)}
+                disabled={clearPending}
+              />
+              Also delete the files from disk
+            </label>
+            <p className="mt-1.5 pl-5 text-[11px] leading-4 text-muted">
+              Files are only deleted when they are inside the downloads folder and not shared with another
+              download.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={clearPending}
+              onClick={() => setDialog(null)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={clearPending || !activeQueue || completedCount === 0}
+              onClick={() => void clearCompleted()}
+            >
+              {clearPending ? (
+                <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              {clearPending ? 'Removing…' : 'Remove completed'}
+            </button>
+          </div>
+        </div>
       </Modal>
 
       <SettingsDialog open={dialog === 'settings'} onClose={() => setDialog(null)} />
