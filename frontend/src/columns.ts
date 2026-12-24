@@ -7,7 +7,6 @@ export type ColumnId =
   | 'source'
   | 'download'
   | 'upload'
-  | 'queue'
   | 'actions';
 
 export interface ColumnDef {
@@ -24,7 +23,6 @@ export const COLUMNS: ColumnDef[] = [
   { id: 'source', label: 'Source' },
   { id: 'download', label: 'Download', width: 112 },
   { id: 'upload', label: 'Upload', width: 102 },
-  { id: 'queue', label: 'Queue', width: 96 },
   { id: 'actions', label: 'Actions', width: 136 },
 ];
 

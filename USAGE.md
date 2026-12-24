@@ -172,7 +172,7 @@ enable-dht=true
   downloads can still be started while the active queue is stopped, and warns
   when live updates disconnect.
 - **Downloads table**: columns Type, Filename, Progress, Source, Download
-  speed, Upload speed, Queue and Actions. Type distinguishes Magnet, Direct,
+  speed, Upload speed and Actions. Type distinguishes Magnet, Direct,
   Torrent and Metalink. **Start** resumes paused jobs, starts queued/scheduled
   jobs now (even when their queue is stopped or outside its window), and
   retries failed/canceled jobs; **Stop** pauses downloading jobs and cancels

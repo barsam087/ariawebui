@@ -144,7 +144,6 @@ const CELL_CLASS: Record<ColumnId, string> = {
   source: 'px-3 py-3 align-middle',
   download: 'px-3 py-3 align-middle',
   upload: 'px-3 py-3 align-middle',
-  queue: 'px-3 py-3 align-middle',
   actions: 'px-2 py-3 align-middle',
 };
 
@@ -153,13 +152,12 @@ function renderCell(
   ctx: {
     job: Job;
     name: string;
-    queueName?: string;
     now: number;
     expanded: boolean;
     onToggleExpanded: () => void;
   },
 ): ReactNode {
-  const { job, name, queueName, now, expanded, onToggleExpanded } = ctx;
+  const { job, name, now, expanded, onToggleExpanded } = ctx;
   const status = job.status;
   const statusMeta = STATUS_META[status];
 
@@ -267,14 +265,6 @@ function renderCell(
           }`}
         >
           {speed && speed > 0 ? formatSpeed(speed) : '—'}
-        </span>
-      );
-    }
-    case 'queue': {
-      return (
-        <span className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-line bg-white/[0.025] px-2 py-0.5 text-[11px] leading-4 font-medium text-ink-2">
-          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-cobalt/70" aria-hidden="true" />
-          <span className="truncate">{queueName ?? '—'}</span>
         </span>
       );
     }
@@ -574,7 +564,7 @@ function DownloadRowImpl({
                 </button>
               </div>
             ) : (
-              renderCell(column, { job, name, queueName, now, expanded, onToggleExpanded: toggleExpanded })
+              renderCell(column, { job, name, now, expanded, onToggleExpanded: toggleExpanded })
             )}
           </td>
         ))}
