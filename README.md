@@ -117,7 +117,7 @@
 | **scheduler** | `sleep_until(next_scheduled_at)` or `schedule_notify` (create/edit/delete/start-now) | Moves due `scheduled` jobs → `queued`; advances/creates repeat occurrences; notifies dispatcher. |
 | **dispatcher** | `dispatch_notify` (any job/slot/queue change, scheduler fire, poller completion) or `sleep_until(next queue-window boundary)` when a closed queue has queued work | Walk queues in `position` order; while the global queue is not paused and global active < `maxConcurrent`, for each queue with free per-queue cap (`queue.maxConcurrent ?? settings.maxConcurrent`): open, non-paused queues take the next `queued` job; paused/closed queues take only `queued` jobs explicitly marked `manual_start` by the user. Submit → save GID, status `downloading`; then notify poller. |
 | **bandwidth** | `bandwidth_notify` (settings/rule mutation) or `sleep_until(next speed-rule boundary)`; otherwise parked | Compute `effective_limits(now, rules, fallback)` (first enabled matching rule by `position`) and call `changeGlobalOption` only when the effective download/upload pair changed. |
-| **poller** | 1 s `interval` **only while** >=1 job is `downloading` (or just submitted and awaiting its first GID/metadata resolution); otherwise parked on a `Notify` from dispatcher/API | `tellActive` (with `keys`) -> reconcile progress/status -> on GID disappearance `tellStatus(gid)` for final state -> DB writes only on change -> broadcast deltas -> when active count drops, notify dispatcher. When nothing is downloading it exits/cancels its interval. |
+| **poller** | 1 s `interval` **only while** >=1 job is `downloading` (or just submitted and awaiting its first GID/metadata resolution); otherwise parked on a `Notify` from dispatcher/API | `tellActive` (with `keys`) -> reconcile progress/status -> on GID disappearance `tellStatus(gid)` for final state -> detect stalled active non-seeder jobs (zero speed for 60 s: `forceRemove` + `removeDownloadResult`, then failure/auto-retry) -> DB writes only on change -> broadcast deltas -> when active count drops, notify dispatcher. When nothing is downloading it exits/cancels its interval. |
 | **SSE handler** | client connects | Send full snapshot (jobs + overview + queues from DB), then forward broadcast events; keepalive comment every 15 s. On `Lagged`, send `resync`. |
 
 `aria2.pause` → `paused` frees a slot → notify dispatcher. Resume with a free slot calls `unpause` directly; with no free slot keeps the paused GID, sets status `queued`, and dispatcher unpauses it when a slot frees (see §7).
@@ -222,6 +222,8 @@ CREATE TABLE jobs (
   status           TEXT NOT NULL,             -- scheduled | queued | downloading | paused | completed | failed | canceled
   position         INTEGER NOT NULL,          -- order within queued/scheduled lists (lower = earlier)
   manual_start     INTEGER NOT NULL DEFAULT 0, -- internal: queued job may start despite paused/closed queue
+  paused_by_rule   INTEGER NOT NULL DEFAULT 0, -- internal: paused by a stop-downloads rule window
+  retry_count      INTEGER NOT NULL DEFAULT 0, -- automatic retries consumed for this job
   scheduled_at     INTEGER,                   -- UTC epoch seconds; set while status='scheduled'
   repeat_rule      TEXT,                      -- NULL | 'daily' | 'weekly' (same local wall-clock time)
   timezone         TEXT NOT NULL DEFAULT 'UTC', -- IANA name from browser, e.g. 'Europe/Berlin' (for repeat calc)
@@ -242,7 +244,7 @@ CREATE INDEX jobs_gid ON jobs(aria2_gid);
 CREATE INDEX idx_jobs_queue ON jobs(queue_id, status, position);
 
 CREATE TABLE settings (
-  key   TEXT PRIMARY KEY,   -- 'maxConcurrent', 'maxOverallDownloadLimit', 'maxOverallUploadLimit', 'seedTime', 'queuePaused', 'split', 'maxConnectionPerServer'
+  key   TEXT PRIMARY KEY,   -- 'maxConcurrent', 'maxOverallDownloadLimit', 'maxOverallUploadLimit', 'seedTime', 'queuePaused', 'split', 'maxConnectionPerServer', 'maxRetries'
   value TEXT NOT NULL       -- JSON-encoded
 );
 
@@ -252,6 +254,8 @@ CREATE TABLE settings (
 -- existing queues; fresh databases seed the default queue paused.
 -- Schema v4 (PRAGMA user_version = 4): adds speed_rules.stop_downloads and
 -- jobs.paused_by_rule (tracks downloads paused by a stop-downloads rule).
+-- Schema v5 (PRAGMA user_version = 5): adds jobs.retry_count (automatic
+-- retry attempts consumed) and settings key 'maxRetries' (default 3, 0 = off).
 CREATE TABLE queues (
   id TEXT PRIMARY KEY,                     -- 'default' or uuid-v4
   name TEXT NOT NULL,                      -- unique case-insensitively, trimmed, 1..64 chars
@@ -284,7 +288,7 @@ CREATE TABLE speed_rules (
 );
 ```
 
-- **Migrations** run automatically on boot in `db.rs::migrate`, in place and idempotently: v1 adds `queues`/`speed_rules`, creates the `default` queue, and backfills every existing job to `queue_id = 'default'`; v3 adds `jobs.manual_start` and pauses all existing queues; v4 adds `speed_rules.stop_downloads` and `jobs.paused_by_rule`. Fresh databases seed the `default` queue paused. New queues are created paused. `PRAGMA user_version` becomes `4`. Back up `config/` before upgrading.
+- **Migrations** run automatically on boot in `db.rs::migrate`, in place and idempotently: v1 adds `queues`/`speed_rules`, creates the `default` queue, and backfills every existing job to `queue_id = 'default'`; v3 adds `jobs.manual_start` and pauses all existing queues; v4 adds `speed_rules.stop_downloads` and `jobs.paused_by_rule`; v5 adds `jobs.retry_count` and seeds `maxRetries = 3`. Fresh databases seed the `default` queue paused. New queues are created paused. `PRAGMA user_version` becomes `5`. Back up `config/` before upgrading.
 - **Uploads** live in `/config/uploads/`; **downloads** in `/downloads` (never store download data in SQLite).
 - `source_file` + `source` + `options` must contain everything needed to **re-submit** a job after a crash.
 - `dir` subdirectory is optional; resolve to `/downloads/<dir>` and reject `..`, absolute paths, or anything escaping `/downloads`.
@@ -318,7 +322,8 @@ CREATE TABLE speed_rules (
 - **Stop-downloads bandwidth rule**: when the effective (first matching enabled) rule has `stopDownloads: true`, running downloads are force-paused and marked `paused_by_rule`, new starts are blocked (dispatcher and `resume` both check the effective rule), and queued/scheduled work waits. When the window ends, rule-paused jobs return to `queued` with their GID and resume through the normal queue/cap rules; manually paused or canceled jobs are never auto-resumed. A stop window cannot be overridden by `start-now`/`resume`; those stay queued until it ends.
 - **`start-now`** on a `scheduled`/`queued` job: clear `scheduled_at`, move to the front of the queue, set internal `manual_start`, status `queued`, notify dispatcher. A queued job with `manual_start` may start even if its queue is stopped or closed, provided the global queue pause is off and global/per-queue caps allow it; the flag is consumed on dispatch/unpause and cleared on pause/cancel/retry/requeue/move/terminal transitions.
 - **`resume`** on a paused job starts that one job directly (unpause) or re-queues it with `manual_start` when no slot is free, using the same manual override rules; it does not resume the queue.
-- **Retry** re-submits from `source`/`source_file`; never reuse the failed GID.
+- **Retry** re-submits from `source`/`source_file`; never reuse the failed GID and reset `retry_count` to 0.
+- **Automatic retry / stalled downloads**: when an active job transitions to `failed` (aria2 error, GID disappears from aria2, add failure, or reconcile error) and `retry_count < settings.maxRetries`, the transition immediately re-queues the job (`status=queued`, `retry_count += 1`, GID/error/timestamps/progress cleared, appended to its queue, `manual_start`/`paused_by_rule` cleared). The dispatcher then starts it under normal queue/window/cap rules. `maxRetries=0` disables this. An active non-seeder download reporting `downloadSpeed == 0` for the stall timeout (60 s, or shorter when configured for tests) is force-removed from aria2 together with its download result and routed through the same failure/retry transition with message `download stalled`.
 
 ### Queue ordering
 
@@ -429,7 +434,8 @@ tests/               — integration tests (real aria2c when available)
 | `maxOverallUploadLimit` | 0 | fallback `max-overall-upload-limit`; overridden by matching speed rules |
 | `seedTime` | 0 | `seed-time` (minutes); 0 = stop seeding right after torrent completes |
 | `split` | 5 | connections per download (`split`), 1–16; set >1 with `maxConnectionPerServer` to download over multiple connections |
-| `maxConnectionPerServer` | 5 | `max-connection-per-server`, 1–16; per-job options can override |
+| `maxConnectionPerServer` | 5 | `max-connection-per-server`, 1-16; per-job options can override |
+| `maxRetries` | 3 | automatic retries for failed or stalled downloads, 0-100; 0 disables. Manual retry resets the job's counter. Not an aria2 option. |
 | `queuePaused` | false | global dispatcher toggle (separate from per-queue pause) |
 
 Re-apply effective settings (including the active speed rule) on boot and after every aria2 respawn. Never rely on aria2 persisting runtime option changes. Speed rules and queue windows are resolved in each queue/rule's IANA timezone; DST gaps shift forward and ambiguous times use the earlier instant.

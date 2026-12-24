@@ -33,6 +33,10 @@ impl TestEnv {
     }
 
     async fn new_inner(resume_default: bool) -> Self {
+        Self::new_inner_stall(resume_default, 60).await
+    }
+
+    async fn new_inner_stall(resume_default: bool, stall_timeout_secs: u64) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let config_dir = tmp.path().join("config");
         let download_dir = tmp.path().join("downloads");
@@ -43,6 +47,7 @@ impl TestEnv {
         ariawebui::db::seed_settings(&conn, 3).unwrap();
         let mut config = ariawebui::config::Config::for_test(config_dir, download_dir, 6800);
         config.poll_interval_ms = 20;
+        config.stall_timeout_secs = stall_timeout_secs;
         let fake = FakeAria2::new();
         let state = AppState::new(conn, Arc::new(fake.clone()) as Arc<dyn Aria2Api>, config);
         if resume_default {
@@ -232,6 +237,7 @@ async fn live_progress_events_and_completion() {
 #[tokio::test]
 async fn errors_are_recorded_and_retry_resubmits() {
     let env = TestEnv::new().await;
+    env.set_setting(json!({"maxRetries": 0})).await;
     let job = env.create_uri(vec!["http://example.com/missing.bin"]).await;
     env.dispatch().await;
     env.fake.fail("gid1", 3, "Resource not found");
@@ -289,8 +295,89 @@ async fn errors_are_recorded_and_retry_resubmits() {
 }
 
 #[tokio::test]
+async fn auto_retry_failed_download_up_to_max_retries() {
+    let env = TestEnv::new().await;
+    env.set_setting(json!({"maxRetries": 2})).await;
+    let job = env.create_uri(vec!["http://example.com/auto.bin"]).await;
+    env.dispatch().await;
+    assert_eq!(env.fake.active_gids(), vec!["gid1"]);
+
+    for (gid, expected_retry) in [("gid1", 1), ("gid2", 2)] {
+        env.fake.fail(gid, 3, "temporary failure");
+        env.poll().await;
+        let row = env.db_job(&job.id).await;
+        assert_eq!(row.status, Status::Queued);
+        assert_eq!(row.retry_count, expected_retry);
+        assert_eq!(row.aria2_gid, None);
+        assert_eq!(row.error_code, None);
+        assert_eq!(row.error_message, None);
+        assert_eq!(row.finished_at, None);
+        assert_eq!(row.completed_length, 0);
+        env.dispatch().await;
+        assert_eq!(env.job(&job.id).await.status, Status::Downloading);
+    }
+
+    // Retry budget exhausted: the third failure stays failed with its error.
+    env.fake.fail("gid3", 3, "permanent failure");
+    env.poll().await;
+    let failed = env.job(&job.id).await;
+    assert_eq!(failed.status, Status::Failed);
+    assert_eq!(failed.error_code, Some(3));
+    assert_eq!(failed.error_message.as_deref(), Some("permanent failure"));
+    assert_eq!(env.db_job(&job.id).await.retry_count, 2);
+    assert_eq!(env.fake.active_gids(), Vec::<String>::new());
+
+    // Manual retry resets the automatic budget.
+    let (st, v, _) = env
+        .req(Method::POST, &format!("/api/jobs/{}/retry", job.id), None)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let retried: Job = serde_json::from_value(v).unwrap();
+    assert_eq!(retried.status, Status::Queued);
+    assert_eq!(env.db_job(&job.id).await.retry_count, 0);
+}
+
+#[tokio::test]
+async fn stalled_download_is_removed_and_auto_retried() {
+    let env = TestEnv::new_inner_stall(true, 0).await;
+    env.set_setting(json!({"maxRetries": 1})).await;
+    let job = env.create_uri(vec!["http://example.com/slow.bin"]).await;
+    env.dispatch().await;
+    assert_eq!(env.fake.active_gids(), vec!["gid1"]);
+
+    // First zero-speed poll: stall timeout elapsed -> force-remove + retry.
+    env.poll().await;
+    let row = env.db_job(&job.id).await;
+    assert_eq!(row.status, Status::Queued);
+    assert_eq!(row.retry_count, 1);
+    assert_eq!(row.aria2_gid, None);
+    assert!(env.fake.active_gids().is_empty());
+    let calls = env.fake.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| matches!(c, FakeCall::Remove { gid, force: true } if gid == "gid1"))
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|c| matches!(c, FakeCall::RemoveResult { gid } if gid == "gid1"))
+    );
+
+    env.dispatch().await;
+    assert_eq!(env.fake.active_gids(), vec!["gid2"]);
+    env.poll().await;
+    let failed = env.job(&job.id).await;
+    assert_eq!(failed.status, Status::Failed);
+    assert_eq!(failed.error_message.as_deref(), Some("download stalled"));
+    assert_eq!(env.db_job(&job.id).await.retry_count, 1);
+    assert!(env.fake.active_gids().is_empty());
+}
+
+#[tokio::test]
 async fn dispatch_add_failure_marks_failed() {
     let env = TestEnv::new().await;
+    env.set_setting(json!({"maxRetries": 0})).await;
     let job = env.create_uri(vec!["http://example.com/a.bin"]).await;
     env.fake.fail_next_add(RpcError::Aria2 {
         code: 1,
@@ -719,13 +806,14 @@ async fn settings_apply_live_and_persist() {
     assert_eq!(s.seed_time, 0);
     assert_eq!(s.split, 5);
     assert_eq!(s.max_connection_per_server, 5);
+    assert_eq!(s.max_retries, 3);
     assert!(!s.queue_paused);
 
     let (st, v, _) = env
         .req(
             Method::PUT,
             "/api/settings",
-            Some(json!({"maxConcurrent": 5, "maxOverallDownloadLimit": 1000000, "maxOverallUploadLimit": 500, "seedTime": 10, "split": 8, "maxConnectionPerServer": 12})),
+            Some(json!({"maxConcurrent": 5, "maxOverallDownloadLimit": 1000000, "maxOverallUploadLimit": 500, "seedTime": 10, "split": 8, "maxConnectionPerServer": 12, "maxRetries": 7})),
         )
         .await;
     assert_eq!(st, StatusCode::OK, "{v}");
@@ -734,6 +822,7 @@ async fn settings_apply_live_and_persist() {
     assert_eq!(s.max_overall_download_limit, 1000000);
     assert_eq!(s.split, 8);
     assert_eq!(s.max_connection_per_server, 12);
+    assert_eq!(s.max_retries, 7);
     let opts = env.fake.last_global_options();
     assert_eq!(opts["max-overall-download-limit"], "1000000");
     assert_eq!(opts["max-overall-upload-limit"], "500");
@@ -748,6 +837,7 @@ async fn settings_apply_live_and_persist() {
         json!({"split": 17}),
         json!({"maxConnectionPerServer": 0}),
         json!({"maxConnectionPerServer": 17}),
+        json!({"maxRetries": 101}),
     ] {
         let (st, _, _) = env.req(Method::PUT, "/api/settings", Some(bad)).await;
         assert_eq!(st, StatusCode::BAD_REQUEST);
@@ -762,6 +852,7 @@ async fn settings_apply_live_and_persist() {
     assert_eq!(persisted.seed_time, 10);
     assert_eq!(persisted.split, 8);
     assert_eq!(persisted.max_connection_per_server, 12);
+    assert_eq!(persisted.max_retries, 7);
 }
 
 #[tokio::test]
@@ -2033,6 +2124,7 @@ async fn closed_queue_job_with_gid_is_not_unpaused_by_reconcile() {
         &[],
         &[dl],
         &[],
+        &Settings::default(),
         now,
     );
     assert_eq!(out.len(), 1);

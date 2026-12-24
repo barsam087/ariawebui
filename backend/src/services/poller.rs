@@ -1,9 +1,12 @@
 use crate::aria2::gateway::{DlStatus, STATUS_KEYS};
 use crate::db;
 use crate::errors::lock_db;
-use crate::models::{Job, LiveProgress, Status};
-use crate::services::jobs::{apply_dl_progress, live_from_dl, now_epoch};
+use crate::models::{Job, LiveProgress, Settings, Status};
+use crate::services::jobs::{
+    FailureTransition, apply_dl_progress, fail_with_retry, live_from_dl, now_epoch,
+};
 use crate::state::AppState;
+use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -121,6 +124,32 @@ pub async fn poll_once(state: &Arc<AppState>) {
         let raw = dl.status_str().to_string();
         match raw.as_str() {
             "active" | "waiting" => {
+                // An active, non-seeding download reporting zero speed for the
+                // configured timeout is considered stalled; remove it from
+                // aria2 and let the automatic retry policy requeue it.
+                let stalled_now = raw == "active" && !dl.is_seeder() && dl.download_speed() == 0;
+                let should_stall = if let Ok(mut map) = state.stall_since.lock() {
+                    if stalled_now {
+                        let since = *map.entry(job.id.clone()).or_insert(now);
+                        if now.saturating_sub(since) >= state.config.stall_timeout_secs as i64 {
+                            map.remove(&job.id);
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        map.remove(&job.id);
+                        false
+                    }
+                } else {
+                    false
+                };
+                if should_stall {
+                    let target_gid = new_gid.as_deref().unwrap_or(gid.as_str()).to_string();
+                    handle_stalled(state, &job.id, &gid, &target_gid, now).await;
+                    slot_freed = true;
+                    continue;
+                }
                 let new_live = live_from_dl(&dl);
                 let live_changed = {
                     let Ok(mut live) = state.live.lock() else {
@@ -167,7 +196,7 @@ pub async fn poll_once(state: &Arc<AppState>) {
                 }
             }
             "paused" => {
-                if finalize(state, &job.id, &gid, new_gid.as_deref(), |j| {
+                if finalize(state, &job.id, &gid, new_gid.as_deref(), |j, _, _| {
                     apply_dl_progress(j, &dl, now);
                     j.status = Status::Paused;
                     j.aria2_status = Some("paused".into());
@@ -177,7 +206,7 @@ pub async fn poll_once(state: &Arc<AppState>) {
                 }
             }
             "complete" => {
-                let ok = finalize(state, &job.id, &gid, new_gid.as_deref(), |j| {
+                let ok = finalize(state, &job.id, &gid, new_gid.as_deref(), |j, _, _| {
                     apply_dl_progress(j, &dl, now);
                     j.status = Status::Completed;
                     j.aria2_status = Some("complete".into());
@@ -201,29 +230,38 @@ pub async fn poll_once(state: &Arc<AppState>) {
                 }
             }
             "error" => {
-                let ok = finalize(state, &job.id, &gid, new_gid.as_deref(), |j| {
-                    apply_dl_progress(j, &dl, now);
-                    j.status = Status::Failed;
-                    j.aria2_status = Some("error".into());
-                    j.aria2_gid = None;
-                    j.manual_start = false;
-                    j.paused_by_rule = false;
-                    j.error_code = dl.error_code_i64();
-                    j.error_message = Some(
-                        dl.error_message
-                            .clone()
-                            .filter(|m| !m.is_empty())
-                            .unwrap_or_else(|| "download failed".into()),
-                    );
-                    j.finished_at = Some(now);
-                    j.updated_at = now;
-                });
+                let error_code = dl.error_code_i64();
+                let error_message = dl
+                    .error_message
+                    .clone()
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or_else(|| "download failed".into());
+                let ok = finalize(
+                    state,
+                    &job.id,
+                    &gid,
+                    new_gid.as_deref(),
+                    |j, db, settings| {
+                        apply_dl_progress(j, &dl, now);
+                        if let Ok(FailureTransition::Retried) = fail_with_retry(
+                            j,
+                            error_code,
+                            Some(error_message),
+                            Some("error"),
+                            settings,
+                            now,
+                        ) && let Ok(pos) = db::next_position_append(db, &j.queue_id)
+                        {
+                            j.position = pos;
+                        }
+                    },
+                );
                 if ok {
                     slot_freed = true;
                 }
             }
             "removed" => {
-                let ok = finalize(state, &job.id, &gid, new_gid.as_deref(), |j| {
+                let ok = finalize(state, &job.id, &gid, new_gid.as_deref(), |j, _, _| {
                     apply_dl_progress(j, &dl, now);
                     j.status = Status::Canceled;
                     j.aria2_status = Some("removed".into());
@@ -243,18 +281,26 @@ pub async fn poll_once(state: &Arc<AppState>) {
         }
     }
 
-    // Drop live entries for jobs that are no longer downloading.
-    let still_downloading: HashSet<String> = {
+    // Drop live entries and stall markers for jobs that are no longer downloading.
+    let still_downloading_jobs = {
         lock_db(&state.db)
             .ok()
             .and_then(|db| db::list_jobs(&db, Some("downloading")).ok())
             .unwrap_or_default()
-            .into_iter()
-            .filter_map(|j| j.aria2_gid)
-            .collect()
     };
+    let still_downloading: HashSet<String> = still_downloading_jobs
+        .iter()
+        .filter_map(|j| j.aria2_gid.clone())
+        .collect();
+    let still_downloading_ids: HashSet<String> = still_downloading_jobs
+        .iter()
+        .map(|j| j.id.clone())
+        .collect();
     if let Ok(mut live) = state.live.lock() {
         live.retain(|gid, _| still_downloading.contains(gid));
+    }
+    if let Ok(mut stalls) = state.stall_since.lock() {
+        stalls.retain(|id, _| still_downloading_ids.contains(id));
     }
     state.emit_overview();
     if slot_freed {
@@ -274,7 +320,7 @@ fn finalize(
     id: &str,
     old_gid: &str,
     new_gid: Option<&str>,
-    mutate: impl FnOnce(&mut Job),
+    mutate: impl FnOnce(&mut Job, &Connection, &Settings),
 ) -> bool {
     let now = now_epoch();
     let updated = {
@@ -290,7 +336,8 @@ fn finalize(
         if let Some(ng) = new_gid {
             j.aria2_gid = Some(ng.to_string());
         }
-        mutate(&mut j);
+        let settings = db::get_settings(&db).unwrap_or_default();
+        mutate(&mut j, &db, &settings);
         if db::update_job(&db, &j).is_err() {
             return false;
         }
@@ -311,6 +358,64 @@ fn finalize(
     true
 }
 
+async fn handle_stalled(
+    state: &Arc<AppState>,
+    id: &str,
+    old_gid: &str,
+    target_gid: &str,
+    now: i64,
+) {
+    // Stop aria2 from continuing the stalled transfer and discard its result so
+    // the GID cannot resurrect or duplicate the retried download.
+    let _ = state.aria2.remove(target_gid, true).await;
+    let _ = state.aria2.remove_result(target_gid).await;
+    if old_gid != target_gid {
+        let _ = state.aria2.remove(old_gid, true).await;
+        let _ = state.aria2.remove_result(old_gid).await;
+    }
+    let updated = {
+        let Ok(db) = lock_db(&state.db) else {
+            return;
+        };
+        let Ok(Some(mut j)) = db::get_job(&db, id) else {
+            return;
+        };
+        if j.status != Status::Downloading {
+            return;
+        }
+        let settings = db::get_settings(&db).unwrap_or_default();
+        match fail_with_retry(
+            &mut j,
+            None,
+            Some("download stalled".into()),
+            Some("stalled"),
+            &settings,
+            now,
+        ) {
+            Ok(FailureTransition::Retried) => {
+                if let Ok(pos) = db::next_position_append(&db, &j.queue_id) {
+                    j.position = pos;
+                }
+            }
+            Ok(FailureTransition::Failed) => {}
+            Err(_) => return,
+        }
+        if db::update_job(&db, &j).is_err() {
+            return;
+        }
+        j
+    };
+    if let Ok(mut live) = state.live.lock() {
+        live.remove(old_gid);
+        live.remove(target_gid);
+    }
+    tracing::info!(
+        "job {id} stalled on {target_gid} -> {}",
+        updated.status.as_str()
+    );
+    state.emit_job(&updated);
+}
+
 fn mark_missing(state: &Arc<AppState>, id: &str, gid: &str, now: i64) -> bool {
     let updated = {
         let Ok(db) = lock_db(&state.db) else {
@@ -322,14 +427,23 @@ fn mark_missing(state: &Arc<AppState>, id: &str, gid: &str, now: i64) -> bool {
         if j.status != Status::Downloading {
             return false;
         }
-        j.status = Status::Failed;
-        j.aria2_status = Some("missing".into());
-        j.aria2_gid = None;
-        j.manual_start = false;
-        j.paused_by_rule = false;
-        j.error_message = Some("download disappeared from aria2".into());
-        j.finished_at = Some(now);
-        j.updated_at = now;
+        let settings = db::get_settings(&db).unwrap_or_default();
+        match fail_with_retry(
+            &mut j,
+            None,
+            Some("download disappeared from aria2".into()),
+            Some("missing"),
+            &settings,
+            now,
+        ) {
+            Ok(FailureTransition::Retried) => {
+                if let Ok(pos) = db::next_position_append(&db, &j.queue_id) {
+                    j.position = pos;
+                }
+            }
+            Ok(FailureTransition::Failed) => {}
+            Err(_) => return false,
+        }
         if db::update_job(&db, &j).is_err() {
             return false;
         }

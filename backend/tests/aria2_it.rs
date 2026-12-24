@@ -163,6 +163,16 @@ async fn real_aria2_add_complete_file_and_record_404() {
     })
     .await;
     let fx = start_fixture().await;
+    // This scenario verifies permanent failure recording, so disable auto-retry.
+    job_service::update_settings(
+        &fx.state,
+        SettingsPatch {
+            max_retries: Some(0),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("disable auto retries");
 
     // 1) Plain URI download lands in /downloads/<dir>/<name> with the exact bytes.
     let ok = create_uri(&fx.state, &server.url("/file-ok.bin"), "movies");
@@ -421,6 +431,7 @@ async fn real_aria2_global_settings_are_applied() {
             queue_paused: Some(false),
             split: Some(8),
             max_connection_per_server: Some(8),
+            max_retries: None,
         },
     )
     .await

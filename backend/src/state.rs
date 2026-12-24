@@ -21,6 +21,9 @@ pub struct AppState {
     pub poll_notify: Notify,
     pub bandwidth_notify: Notify,
     pub live: Mutex<HashMap<String, LiveProgress>>,
+    /// First poll timestamp (epoch seconds) at which a tracked job was seen
+    /// active with zero download speed; keyed by job id while it is downloading.
+    pub stall_since: Mutex<HashMap<String, i64>>,
     pub shutting_down: AtomicBool,
     pub shutdown: CancellationToken,
     pub aria2_restart: Notify,
@@ -44,6 +47,7 @@ impl AppState {
             poll_notify: Notify::new(),
             bandwidth_notify: Notify::new(),
             live: Mutex::new(HashMap::new()),
+            stall_since: Mutex::new(HashMap::new()),
             shutting_down: AtomicBool::new(false),
             shutdown: CancellationToken::new(),
             aria2_restart: Notify::new(),

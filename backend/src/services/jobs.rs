@@ -68,6 +68,57 @@ pub fn next_status(from: Status, action: Action) -> Result<Status, AppError> {
     }
 }
 
+/// Outcome of routing a job through `Status::Failed`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureTransition {
+    /// Retry budget exhausted (or automatic retry disabled): stays failed.
+    Failed,
+    /// Automatically re-queued; `retry_count` was incremented and the caller
+    /// must assign a fresh queue position before persisting.
+    Retried,
+}
+
+/// Move a job to `Failed` via `next_status` and, when the configured automatic
+/// retry budget allows, immediately transition it back to `Queued`. Clears the
+/// failed aria2 GID/error state and resets progress so it is resubmitted from
+/// its persisted source. Callers emit events and notify the dispatcher.
+pub fn fail_with_retry(
+    job: &mut Job,
+    code: Option<i64>,
+    message: Option<String>,
+    aria2_status: Option<&str>,
+    settings: &Settings,
+    now: i64,
+) -> Result<FailureTransition, AppError> {
+    let failed = next_status(job.status, Action::Fail)?;
+    job.status = failed;
+    job.aria2_gid = None;
+    job.aria2_status = aria2_status.map(str::to_string);
+    job.manual_start = false;
+    job.paused_by_rule = false;
+    job.error_code = code;
+    job.error_message = message;
+    job.finished_at = Some(now);
+    job.updated_at = now;
+    if job.retry_count < settings.max_retries {
+        let queued = next_status(Status::Failed, Action::Retry)?;
+        job.retry_count = job.retry_count.saturating_add(1);
+        job.status = queued;
+        job.aria2_gid = None;
+        job.aria2_status = None;
+        job.error_code = None;
+        job.error_message = None;
+        job.started_at = None;
+        job.finished_at = None;
+        job.total_length = 0;
+        job.completed_length = 0;
+        job.seeder = false;
+        Ok(FailureTransition::Retried)
+    } else {
+        Ok(FailureTransition::Failed)
+    }
+}
+
 fn action_name(action: Action) -> &'static str {
     match action {
         Action::Schedule => "schedule",
@@ -590,6 +641,7 @@ pub fn retry_job(state: &AppState, id: &str) -> Result<Job, AppError> {
         j.paused_by_rule = false;
         j.scheduled_at = None;
         j.repeat = None;
+        j.retry_count = 0;
         let pos = db::next_position_append(&db, &j.queue_id)?;
         j.position = pos;
         j.updated_at = now;
@@ -848,6 +900,14 @@ pub async fn update_settings(
         }
         settings.max_connection_per_server = v;
     }
+    if let Some(v) = partial.max_retries {
+        if v > 100 {
+            return Err(AppError::BadRequest(
+                "maxRetries must be between 0 and 100".into(),
+            ));
+        }
+        settings.max_retries = v;
+    }
     {
         let db = lock_db(&state.db)?;
         db::put_settings(&db, &settings)?;
@@ -869,6 +929,8 @@ pub struct SettingsPatch {
     pub queue_paused: Option<bool>,
     pub split: Option<u32>,
     pub max_connection_per_server: Option<u32>,
+    /// 0 disables automatic retries; capped at 100.
+    pub max_retries: Option<u32>,
 }
 
 pub async fn apply_settings_to_aria2(state: &AppState, settings: &Settings) {
@@ -1099,6 +1161,56 @@ mod tests {
         assert!(validate_timezone("Europe/Berlin").is_ok());
         assert!(validate_timezone("UTC").is_ok());
         assert!(validate_timezone("Mars/Olympus").is_err());
+    }
+
+    #[test]
+    fn fail_with_retry_requeues_until_budget_exhausted() {
+        let settings = Settings {
+            max_retries: 1,
+            ..Default::default()
+        };
+        let mut job = Job::new_defaults("j1".into(), Kind::Uri, 1);
+        job.status = Status::Downloading;
+        job.aria2_gid = Some("g1".into());
+        job.started_at = Some(2);
+        job.completed_length = 50;
+        let out = fail_with_retry(
+            &mut job,
+            Some(3),
+            Some("boom".into()),
+            Some("error"),
+            &settings,
+            10,
+        )
+        .unwrap();
+        assert_eq!(out, FailureTransition::Retried);
+        assert_eq!(job.status, Status::Queued);
+        assert_eq!(job.retry_count, 1);
+        assert_eq!(job.aria2_gid, None);
+        assert_eq!(job.aria2_status, None);
+        assert_eq!(job.error_code, None);
+        assert_eq!(job.error_message, None);
+        assert_eq!(job.started_at, None);
+        assert_eq!(job.finished_at, None);
+        assert_eq!(job.completed_length, 0);
+
+        job.status = Status::Downloading;
+        job.aria2_gid = Some("g2".into());
+        let out = fail_with_retry(
+            &mut job,
+            Some(3),
+            Some("boom".into()),
+            Some("error"),
+            &settings,
+            20,
+        )
+        .unwrap();
+        assert_eq!(out, FailureTransition::Failed);
+        assert_eq!(job.status, Status::Failed);
+        assert_eq!(job.retry_count, 1);
+        assert_eq!(job.error_code, Some(3));
+        assert_eq!(job.error_message.as_deref(), Some("boom"));
+        assert_eq!(job.finished_at, Some(20));
     }
 
     #[test]

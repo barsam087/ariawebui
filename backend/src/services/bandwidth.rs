@@ -304,6 +304,7 @@ mod tests {
             queue_paused: false,
             split: 5,
             max_connection_per_server: 5,
+            max_retries: 0,
         }
     }
 

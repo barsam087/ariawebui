@@ -206,6 +206,9 @@ pub struct Job {
     /// downloads during its window; resumed when that window ends.
     #[serde(skip)]
     pub paused_by_rule: bool,
+    /// Internal automatic-retry counter (incremented on every auto retry).
+    #[serde(skip)]
+    pub retry_count: u32,
     #[serde(skip)]
     pub updated_at: i64,
     // Live fields (non-null only while downloading).
@@ -247,6 +250,7 @@ impl Job {
             seeder: false,
             manual_start: false,
             paused_by_rule: false,
+            retry_count: 0,
             updated_at: now,
             download_speed: None,
             upload_speed: None,
@@ -268,6 +272,8 @@ pub struct Settings {
     pub split: u32,
     /// Connections per server per download (aria2 `max-connection-per-server`), 1..=16.
     pub max_connection_per_server: u32,
+    /// Maximum automatic retries for failed or stalled downloads (0 = disabled).
+    pub max_retries: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
