@@ -541,6 +541,13 @@ Returns the updated `Queue`.
 Body `{}`. Sets the per-queue `paused` flag; running downloads continue. Returns
 the updated `Queue`.
 
+#### `POST /api/queues/{id}/stop-all`
+
+Body `{}`. Stops the queue, clears `manual_start` on every job in it, and
+immediately pauses every `downloading` job that has an aria2 GID. Unknown queue
+→ `404`. Returns `{ "ok": true, "stopped": <number paused> }`; job and queue
+updates also arrive over SSE.
+
 #### `PUT /api/queues/order`
 
 Body: `{ "ids": ["q1", "q2", ...] }`. `ids` must be a permutation of **all**

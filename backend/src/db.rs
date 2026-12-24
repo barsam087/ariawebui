@@ -710,6 +710,19 @@ pub fn count_jobs_in_queue(conn: &Connection, queue_id: &str) -> rusqlite::Resul
     .map(|n| n as u32)
 }
 
+/// Clear the one-shot manual-start override for every job in a queue.
+pub fn clear_manual_start_in_queue(
+    conn: &Connection,
+    queue_id: &str,
+    now: i64,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE jobs SET manual_start = 0, updated_at = ?2
+         WHERE queue_id = ?1 AND manual_start != 0",
+        params![queue_id, now],
+    )
+}
+
 pub fn queue_stats_for(conn: &Connection, queue_id: &str) -> rusqlite::Result<QueueStats> {
     conn.query_row(
         "SELECT

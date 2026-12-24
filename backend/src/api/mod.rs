@@ -42,6 +42,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/queues/{id}", patch(queues::patch).delete(queues::delete))
         .route("/queues/{id}/pause", post(queues::pause))
         .route("/queues/{id}/resume", post(queues::resume))
+        .route("/queues/{id}/stop-all", post(queues::stop_all))
         .route("/queues/{id}/order", put(queues::order_jobs))
         .route(
             "/speed-rules",
