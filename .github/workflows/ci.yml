@@ -68,24 +68,16 @@ jobs:
           size=$(docker image inspect --format '{{.Size}}' ariawebui:local)
           echo "image size: $size bytes ($(awk "BEGIN {printf \"%.1f\", $size/1000000}") MB)"
           test "$size" -le 60000000
-      - name: Runtime smoke test (healthcheck + auth gate)
+      - name: Runtime smoke test (healthcheck + API open)
         run: |
-          docker run -d --name ariawebui-smoke -p 18080:8080 \
-            -e APP_PASSWORD=smoke-secret ariawebui:local
+          docker run -d --name ariawebui-smoke -p 18080:8080 ariawebui:local
           ok=0
           for _ in $(seq 1 30); do
             if docker exec ariawebui-smoke ariawebui healthcheck; then ok=1; break; fi
             sleep 1
           done
           test "$ok" = "1"
-          # No password supplied -> 401 on API and SSE.
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/jobs)" = "401"
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/events)" = "401"
-          # Login, then the API works, then logout invalidates the session.
-          curl -s -c /tmp/cookies.txt -H 'Content-Type: application/json' \
-            -d '{"password":"smoke-secret"}' http://127.0.0.1:18080/api/auth/login
-          test "$(curl -s -b /tmp/cookies.txt -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/jobs)" = "200"
-          curl -s -b /tmp/cookies.txt -X POST -H 'Content-Type: application/json' \
-            -d '{}' http://127.0.0.1:18080/api/auth/logout
-          test "$(curl -s -b /tmp/cookies.txt -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/jobs)" = "401"
+          # No login: API and SSE are reachable directly.
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/jobs)" = "200"
+          (curl -s -N --max-time 2 http://127.0.0.1:18080/api/events || true) | head -n 1 | grep -q '^event: snapshot'
           docker rm -f ariawebui-smoke

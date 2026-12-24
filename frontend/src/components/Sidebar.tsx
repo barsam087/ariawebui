@@ -5,7 +5,6 @@ import {
   ArrowUp,
   Clock3,
   LoaderCircle,
-  LogOut,
   PauseCircle,
   Plus,
   Settings,
@@ -24,7 +23,6 @@ interface SidebarProps {
   onSelectQueue: (id: string) => void;
   onAddQueue: () => void;
   onOpenSettings: () => void;
-  onLogout: () => void;
   onReorderQueues: (ids: string[]) => void;
   reorderingQueues: boolean;
 }
@@ -59,7 +57,6 @@ export function Sidebar({
   onSelectQueue,
   onAddQueue,
   onOpenSettings,
-  onLogout,
   onReorderQueues,
   reorderingQueues,
 }: SidebarProps) {
@@ -301,14 +298,6 @@ export function Sidebar({
           >
             <Settings className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
             Settings
-          </button>
-          <button
-            type="button"
-            onClick={onLogout}
-            className="mt-0.5 flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] font-semibold text-muted transition-colors hover:bg-berry/10 hover:text-berry focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt"
-          >
-            <LogOut className="h-4 w-4 shrink-0" aria-hidden="true" />
-            Log out
           </button>
         </div>
       </aside>

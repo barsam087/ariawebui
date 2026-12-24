@@ -6,17 +6,11 @@ use crate::events::Event;
 use crate::models::{EffectiveLimits, Job, LiveProgress, Overview, Queue, Status};
 use crate::services::jobs::now_epoch;
 use rusqlite::Connection;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{Notify, broadcast};
 use tokio_util::sync::CancellationToken;
-
-#[derive(Default)]
-pub struct AuthState {
-    pub password: Option<String>,
-    pub tokens: Mutex<HashSet<[u8; 32]>>,
-}
 
 pub struct AppState {
     pub db: Mutex<Connection>,
@@ -30,7 +24,6 @@ pub struct AppState {
     pub shutting_down: AtomicBool,
     pub shutdown: CancellationToken,
     pub aria2_restart: Notify,
-    pub auth: AuthState,
     pub config: Config,
     pub dispatch_lock: tokio::sync::Mutex<()>,
     pub last_overview: Mutex<Option<Overview>>,
@@ -42,7 +35,6 @@ pub struct AppState {
 impl AppState {
     pub fn new(db: Connection, aria2: Arc<dyn Aria2Api>, config: Config) -> Arc<Self> {
         let (events, _) = broadcast::channel(64);
-        let password = config.app_password.clone();
         Arc::new(Self {
             db: Mutex::new(db),
             aria2,
@@ -55,10 +47,6 @@ impl AppState {
             shutting_down: AtomicBool::new(false),
             shutdown: CancellationToken::new(),
             aria2_restart: Notify::new(),
-            auth: AuthState {
-                password,
-                tokens: Mutex::new(HashSet::new()),
-            },
             config,
             dispatch_lock: tokio::sync::Mutex::new(()),
             last_overview: Mutex::new(None),

@@ -32,9 +32,7 @@ and user instructions see [README.md](README.md), [USAGE.md](USAGE.md), and
   frontend does not poll with timers; the only browser timers are the scheduled
   job countdown, one `setTimeout` per queue at its next window boundary, and
   toast auto-dismiss.
-- Authentication is optional (`APP_PASSWORD`). When enabled, login sets the
-  `HttpOnly` cookie `ariawebui_session`; sessions live in backend memory and do
-  not survive a restart.
+- There is no authentication or login gate: every API route is open.
 
 ---
 
@@ -49,9 +47,9 @@ and user instructions see [README.md](README.md), [USAGE.md](USAGE.md), and
   integers `0..=1440` in a named IANA timezone.
 - Bodies for `POST`, `PUT`, `PATCH`, and `DELETE` must be sent with
   `Content-Type: application/json` (or `multipart/form-data` for uploads).
-  This is a CSRF guard enforced before authentication and applies even to
-  body-less actions such as `POST /api/jobs/{id}/pause`; send `{}`. Requests with
-  any other or missing content type receive `400 bad_request`.
+  This is a CSRF guard and applies even to body-less actions such as
+  `POST /api/jobs/{id}/pause`; send `{}`. Requests with any other or missing
+  content type receive `400 bad_request`.
 - JSON body limit is **12 MiB**; uploaded `.torrent`/`.metalink` files are capped
   at **10 MiB**.
 - The frontend `apiFetch` wrapper adds the JSON content type and `{}` bodies
@@ -61,16 +59,9 @@ and user instructions see [README.md](README.md), [USAGE.md](USAGE.md), and
 
 ### Authentication and CSRF
 
-- When `APP_PASSWORD` is empty, all routes are open (startup emits a warning).
-- When set, the middleware accepts a valid `ariawebui_session` cookie for every
-  route except:
-  - `GET /api/health`
-  - `POST /api/auth/login`
-- Missing/invalid session cookie → `401 unauthorized`.
-- Login sets `ariawebui_session=<64 hex chars>; HttpOnly; SameSite=Lax; Path=/`
-  and appends `; Secure` when `APP_COOKIE_SECURE` is `1` or `true`. Logout
-  removes only the caller's token and clears the cookie (`Max-Age=0`).
-- Password comparison is constant-time with a 250 ms delay on mismatch.
+- There is no authentication or login gate; all routes are open.
+- State-changing requests (`POST`/`PUT`/`PATCH`/`DELETE`) without a JSON or
+  multipart content type are rejected with `400 bad_request` by the CSRF guard.
 
 ### Error format
 
@@ -88,13 +79,11 @@ All `AppError` responses use:
 | HTTP status | `code` | Meaning |
 |-------------|--------|---------|
 | 400 | `bad_request` | Invalid input, invalid JSON, CSRF content-type failure, validation errors |
-| 401 | `unauthorized` | Missing session or wrong password |
 | 404 | `not_found` | Unknown job, queue, or speed rule |
 | 409 | `invalid_state` | Illegal state transition, duplicate queue/rule name, deleting default queue, deleting a non-empty queue without `moveTo` |
 | 500 | `internal` | Database/aria2/filesystem failure |
 
-The frontend maps these to `ApiError { status, code, message }` and triggers the
-login screen on any `401`.
+The frontend maps these to `ApiError { status, code, message }`.
 
 ### Static asset caching
 
@@ -304,24 +293,9 @@ interface QueuesDelta {
 
 ## 4. API reference
 
-### 4.1 Authentication
+### 4.1 System
 
-#### `POST /api/auth/login`
-
-Body: `{ "password": "..." }`
-
-- `204 No Content` on success, sets `ariawebui_session` cookie. If no password
-  is configured, also returns `204` without setting a cookie.
-- `401 unauthorized` on mismatch (after a 250 ms delay).
-
-#### `POST /api/auth/logout`
-
-Body: `{}`. Removes the caller's session token and clears the cookie.
-Returns `204 No Content`.
-
-### 4.2 System
-
-#### `GET /api/health` (no auth required)
+#### `GET /api/health`
 
 - `200`: `{ "ok": true, "aria2": { "connected": true, "version": "1.x.y" } }`
 - `503`: `{ "ok": false, "aria2": { "connected": false, "version": null } }`
@@ -661,7 +635,7 @@ respawns it right away, and reconciles jobs/settings. Returns `409`
 
 ### `GET /api/events`
 
-- Authenticated like every other route except `/api/health` and login.
+- Open like every other route; no authentication.
 - Response is `text/event-stream` with a keep-alive comment every 15 seconds.
 - The backend subscribes to the broadcast channel before building the snapshot,
   so no event between subscription and snapshot is lost.
@@ -691,7 +665,7 @@ content changed.
 - **Providers:** `App` wraps `Shell` in `ToastProvider` (notifications) and
   `StoreProvider` (global state + SSE lifecycle).
 - **State:** `StoreProvider` holds `jobs` (map by id), `queues` (array),
-  `overview`, `auth` (`loading | ok | needsLogin`) and `connected` (SSE status).
+  `overview`, and `connected` (SSE status).
   Components fetch list-only resources (speed rules, settings) directly.
 - **Mutations:** Always go through `api.ts`; the authoritative response or SSE
   frames update the UI. On errors components show a toast and refresh the
@@ -719,10 +693,7 @@ request body helpers (`CreateJobJson`, `QueueScheduleInput`, `CreateQueueJson`,
     body is `FormData` or the header is already set.
   - Sends `credentials: 'same-origin'`.
   - Parses `{ error: { code, message } }` error bodies into `ApiError`.
-  - Calls the registered unauthorized handler on `401` and throws.
   - Returns `undefined` for `204` responses; otherwise parses JSON.
-- `setUnauthorizedHandler(fn)` lets the store flip to the login screen when any
-  API call receives `401`.
 - `api` object groups every endpoint:
   - Overview/jobs/settings: `overview`, `jobs`, `settings`, `updateSettings`,
     `createJob`, `createUpload`, `patchJob`, `action`, `deleteJob`.
@@ -731,41 +702,31 @@ request body helpers (`CreateJobJson`, `QueueScheduleInput`, `CreateQueueJson`,
   - Legacy queue aliases: `reorderQueue`, `pauseQueue`, `resumeQueue`.
   - Bandwidth: `speedRules`, `createSpeedRule`, `patchSpeedRule`,
     `deleteSpeedRule`, `reorderSpeedRules`, `activeSpeedRule`.
-  - Auth: `login`, `logout`.
 - `fetchSnapshot()` runs `api.jobs()`, `api.overview()`, and `api.queues()` in
   parallel and returns `{ jobs, overview, queues }`.
 
 ### `src/store.tsx`
 
-Exports `StoreProvider` and `useApp()` (`{ state, refresh, logout,
-markLoggedIn }`).
+Exports `StoreProvider` and `useApp()` (`{ state, refresh }`).
 
 - `AppState`: `{ jobs: Record<string, Job>, queues: Queue[], overview: Overview,
-  auth: AuthState, connected: boolean }`.
+  connected: boolean }`.
 - Reducer actions:
   - `snapshot`: replaces the jobs map, queues (when present), and overview.
   - `delta`: upserts `delta.jobs`, deletes `delta.removed`; returns the same
     state object if nothing changed (avoids needless renders on every job tick).
   - `queues`: replaces the queue list.
   - `overview`: replaces overview.
-  - `auth`: sets auth; resets `connected` to false unless auth is `ok`.
   - `connected`: updates SSE connection flag only when it changes.
-- Auth probe on mount: calls `GET /api/overview`. `401` → `needsLogin`; success
-  → `ok`; other failure (backend unreachable) still enters `ok` so the reconnect
-  banner is visible.
-- `setUnauthorizedHandler` flips `ok` → `needsLogin` on any later `401`.
-- SSE lifecycle (only while `auth === 'ok'`):
+- SSE lifecycle on mount:
   1. Calls `refresh()` (HTTP snapshot) immediately.
   2. Opens `new EventSource('/api/events', { withCredentials: true })`.
   3. Handles `snapshot` (sets state + `connected: true`), `jobs` (applies delta),
      `queues` (full list), `stats` (overview), `resync` (calls `refresh()`).
   4. `onopen`: marks connected; if a previous error occurred, triggers
      `refresh()` to catch up.
-  5. `onerror`: marks disconnected and performs a `GET /api/overview` probe so a
-     `401` (expired session after restart) leads to the login screen.
+  5. `onerror`: marks disconnected.
   6. Cleanup closes the EventSource and ignores late callbacks.
-- `logout()` calls the logout endpoint (ignoring errors) and switches to
-  `needsLogin`.
 
 ### `src/actions.ts`
 
@@ -804,10 +765,8 @@ component classes (`btn`, `btn-primary`, `btn-danger`, `btn-ghost`, `btn-sm`,
 
 - Top-level layout: `ToastProvider` → `StoreProvider` → `Shell`.
 - `Shell` renders:
-  - `Splash` while auth is `loading`.
-  - `LoginScreen` while auth is `needsLogin`.
-  - Otherwise `Header`, status banners (live connection lost; global queue
-    paused), `AddDownloadForm`, the tab container, footer, and `QueueManager`.
+  - `Sidebar`, top bar actions, status banners (live connection lost; global
+    queue paused; active queue stopped), `DownloadsTable`, footer, and dialogs.
 - Local UI state:
   - `tab`: `active | queue | history | bandwidth | settings` (default `active`).
   - `selectedQueueId`: `'all'` or a queue id; falls back to `'all'` if the
@@ -829,7 +788,7 @@ component classes (`btn`, `btn-primary`, `btn-danger`, `btn-ghost`, `btn-sm`,
 ### `components/Header.tsx`
 
 Props: `overview`, `connected`, `queues`, `selectedQueueId`, `onSelectQueue`,
-`onManageQueues`, `onPauseQueue`, `onResumeQueue`, `onOpenSettings`, `onLogout`.
+`onManageQueues`, `onOpenSettings`.
 
 - Shows overall download/upload speeds, live indicator, and an `aria2 offline`
   badge when `overview.aria2Connected` is false.
@@ -1003,13 +962,6 @@ Loads settings once on mount (local form state), separate from the store.
 - Buttons: Reset (re-fetches from server, discards edits), Save settings (PUT
   partial payload). Shows "Unsaved changes" when dirty; toast on success/error.
 
-### `components/LoginScreen.tsx`
-
-- Password form shown when the store auth state is `needsLogin`; calls
-  `api.login(password)` then `markLoggedIn()`.
-- Distinguishes `401` ("Incorrect password. Try again.") from other API errors
-  and network failures; disables the form while submitting.
-
 ### `components/Toasts.tsx`
 
 - `ToastProvider` + `useToast()` returning `push(message, kind?)` with kinds
@@ -1036,8 +988,7 @@ Loads settings once on mount (local form state), separate from the store.
   each queue's `nextChangeAt`; no component polls state on an interval except
   the visible scheduled-job countdown.
 - **Error handling:** API errors become toasts using the backend error message;
-  non-401 failures trigger a snapshot refresh to resync with the server; `401`
-  triggers the login screen via the unauthorized handler.
+  failures trigger a snapshot refresh to resync with the server.
 - **Mutation feedback:** action buttons show pending labels and are disabled
   while requests are in flight.
 - **Accessibility:** tablist/tab/tabpanel roles with `aria-selected` and

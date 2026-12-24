@@ -11,8 +11,6 @@ pub enum AppError {
     NotFound,
     #[error("{0}")]
     InvalidState(String),
-    #[error("unauthorized")]
-    Unauthorized,
     #[error("{0}")]
     Internal(String),
 }
@@ -23,7 +21,6 @@ impl AppError {
             AppError::BadRequest(_) => "bad_request",
             AppError::NotFound => "not_found",
             AppError::InvalidState(_) => "invalid_state",
-            AppError::Unauthorized => "unauthorized",
             AppError::Internal(_) => "internal",
         }
     }
@@ -33,7 +30,6 @@ impl AppError {
             AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
             AppError::NotFound => StatusCode::NOT_FOUND,
             AppError::InvalidState(_) => StatusCode::CONFLICT,
-            AppError::Unauthorized => StatusCode::UNAUTHORIZED,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

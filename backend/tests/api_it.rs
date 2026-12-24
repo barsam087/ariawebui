@@ -23,16 +23,16 @@ struct TestEnv {
 }
 
 impl TestEnv {
-    async fn new(password: Option<&str>) -> Self {
-        Self::new_inner(password, true).await
+    async fn new() -> Self {
+        Self::new_inner(true).await
     }
 
     /// Fresh DB without resuming the default queue (queues are stopped by default).
-    async fn new_paused_default(password: Option<&str>) -> Self {
-        Self::new_inner(password, false).await
+    async fn new_paused_default() -> Self {
+        Self::new_inner(false).await
     }
 
-    async fn new_inner(password: Option<&str>, resume_default: bool) -> Self {
+    async fn new_inner(resume_default: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let config_dir = tmp.path().join("config");
         let download_dir = tmp.path().join("downloads");
@@ -42,7 +42,6 @@ impl TestEnv {
         ariawebui::db::migrate(&conn).unwrap();
         ariawebui::db::seed_settings(&conn, 3).unwrap();
         let mut config = ariawebui::config::Config::for_test(config_dir, download_dir, 6800);
-        config.app_password = password.map(|s| s.to_string());
         config.poll_interval_ms = 20;
         let fake = FakeAria2::new();
         let state = AppState::new(conn, Arc::new(fake.clone()) as Arc<dyn Aria2Api>, config);
@@ -178,7 +177,7 @@ fn fake_context(p: &Path) -> String {
 
 #[tokio::test]
 async fn live_progress_events_and_completion() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     let job = env.create_uri(vec!["http://example.com/file.bin"]).await;
     assert_eq!(job.status, Status::Queued);
     assert_eq!(job.position, 1);
@@ -232,7 +231,7 @@ async fn live_progress_events_and_completion() {
 
 #[tokio::test]
 async fn errors_are_recorded_and_retry_resubmits() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     let job = env.create_uri(vec!["http://example.com/missing.bin"]).await;
     env.dispatch().await;
     env.fake.fail("gid1", 3, "Resource not found");
@@ -291,7 +290,7 @@ async fn errors_are_recorded_and_retry_resubmits() {
 
 #[tokio::test]
 async fn dispatch_add_failure_marks_failed() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     let job = env.create_uri(vec!["http://example.com/a.bin"]).await;
     env.fake.fail_next_add(RpcError::Aria2 {
         code: 1,
@@ -306,7 +305,7 @@ async fn dispatch_add_failure_marks_failed() {
 
 #[tokio::test]
 async fn pause_resume_with_slots_and_queued_with_gid_cancel() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     env.set_setting(json!({"maxConcurrent": 1})).await;
 
     let j1 = env.create_uri(vec!["http://example.com/1.bin"]).await;
@@ -414,7 +413,7 @@ async fn pause_resume_with_slots_and_queued_with_gid_cancel() {
 
 #[tokio::test]
 async fn queue_order_and_global_pause() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     env.set_setting(json!({"maxConcurrent": 1})).await;
     let a = env.create_uri(vec!["http://example.com/a.bin"]).await;
     let b = env.create_uri(vec!["http://example.com/b.bin"]).await;
@@ -484,7 +483,7 @@ async fn queue_order_and_global_pause() {
 
 #[tokio::test]
 async fn start_now_prepends_and_scheduled_job_fires() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     let now = job_service::now_epoch();
     let q = env.create_uri(vec!["http://example.com/q.bin"]).await;
     let (st, v) = env
@@ -528,7 +527,7 @@ async fn start_now_prepends_and_scheduled_job_fires() {
 
 #[tokio::test]
 async fn repeating_template_fires_once_and_advances() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     let now = job_service::now_epoch();
     let sa = now + 40;
     let (st, v) = env
@@ -571,7 +570,7 @@ async fn repeating_template_fires_once_and_advances() {
 
 #[tokio::test]
 async fn patch_validation_and_edits() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     let now = job_service::now_epoch();
     let (_, v) = env
         .create_uri_full(
@@ -656,7 +655,7 @@ async fn patch_validation_and_edits() {
 
 #[tokio::test]
 async fn validation_errors_and_not_found() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     let cases = vec![
         json!({"kind":"uri","uris":[]}),
         json!({"kind":"uri","uris":["file:///etc/passwd"]}),
@@ -711,7 +710,7 @@ async fn validation_errors_and_not_found() {
 
 #[tokio::test]
 async fn settings_apply_live_and_persist() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     let (st, v, _) = env.req(Method::GET, "/api/settings", None).await;
     assert_eq!(st, StatusCode::OK);
     let s: Settings = serde_json::from_value(v).unwrap();
@@ -767,7 +766,7 @@ async fn settings_apply_live_and_persist() {
 
 #[tokio::test]
 async fn aria2_restart_request_notifies_supervisor() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     let (st, v, _) = env
         .req(Method::POST, "/api/aria2/restart", Some(json!({})))
         .await;
@@ -792,7 +791,7 @@ async fn aria2_restart_request_notifies_supervisor() {
 
 #[tokio::test]
 async fn multipart_upload_torrent_and_metalink() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     let boundary = "----TestBoundary123";
     let torrent = b"d4:infod4:name4:testee";
     let mut body = Vec::new();
@@ -894,7 +893,7 @@ async fn multipart_upload_torrent_and_metalink() {
 
 #[tokio::test]
 async fn delete_job_and_optional_files() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     let j = env.create_uri(vec!["http://example.com/d.bin"]).await;
     env.dispatch().await;
     env.fake.complete("gid1", 10);
@@ -937,7 +936,7 @@ async fn delete_job_and_optional_files() {
 
 #[tokio::test]
 async fn clear_completed_jobs_scoped_to_queue_and_optional_files() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
 
     // Completed job in the default queue.
     let done = env.create_uri(vec!["http://example.com/done.bin"]).await;
@@ -1024,82 +1023,42 @@ async fn clear_completed_jobs_scoped_to_queue_and_optional_files() {
 }
 
 #[tokio::test]
-async fn auth_flow_cookies_and_csrf() {
-    let env = TestEnv::new(Some("s3cret")).await;
-    // health is public
+async fn csrf_guard_requires_json_or_multipart() {
+    let env = TestEnv::new().await;
+
+    // health is open
     let (st, v, _) = env.req(Method::GET, "/api/health", None).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(v["ok"], true);
     assert_eq!(v["aria2"]["version"], "1.37.0");
 
-    // protected endpoints require auth
-    for (m, p) in [
-        (Method::GET, "/api/jobs"),
-        (Method::GET, "/api/overview"),
-        (Method::GET, "/api/settings"),
-        (Method::GET, "/api/events"),
-        (Method::POST, "/api/queue/pause"),
-        (Method::POST, "/api/aria2/restart"),
-    ] {
-        let (st, v, _) = env.req(m, p, None).await;
-        assert_eq!(st, StatusCode::UNAUTHORIZED, "{p} {v}");
-        assert_eq!(v["error"]["code"], "unauthorized");
+    // State-changing requests without a JSON/multipart content type are rejected.
+    for method in [Method::POST, Method::PUT, Method::PATCH, Method::DELETE] {
+        let (st, v, _) = env
+            .req_headers(
+                method.clone(),
+                "/api/queue/pause",
+                None,
+                &[("content-type", "text/plain")],
+            )
+            .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{method} {v}");
+        assert_eq!(v["error"]["code"], "bad_request");
     }
 
-    // CSRF content-type gate applies to login too.
+    // A JSON content type passes the guard and reaches the handler.
     let (st, _, _) = env
-        .req_headers(
-            Method::POST,
-            "/api/auth/login",
-            None,
-            &[("content-type", "text/plain")],
-        )
+        .req(Method::POST, "/api/queue/pause", Some(json!({})))
         .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(st, StatusCode::OK);
 
-    // wrong password
-    let (st, _, _) = env
-        .req(
-            Method::POST,
-            "/api/auth/login",
-            Some(json!({"password":"wrong"})),
-        )
-        .await;
-    assert_eq!(st, StatusCode::UNAUTHORIZED);
-
-    // right password -> cookie
-    let (st, _, headers) = env
-        .req(
-            Method::POST,
-            "/api/auth/login",
-            Some(json!({"password":"s3cret"})),
-        )
-        .await;
-    assert_eq!(st, StatusCode::NO_CONTENT);
-    let set_cookie = headers
-        .get("set-cookie")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
-    assert!(set_cookie.contains("ariawebui_session="));
-    assert!(set_cookie.contains("HttpOnly"));
-    assert!(set_cookie.contains("SameSite=Lax"));
-    let cookie = set_cookie.split(';').next().unwrap().to_string();
-
-    let (st, v, _) = env
-        .req_headers(Method::GET, "/api/jobs", None, &[("cookie", &cookie)])
-        .await;
-    assert_eq!(st, StatusCode::OK, "{v}");
-
-    // SSE with cookie returns 200 text/event-stream; without -> 401.
+    // SSE is open and emits the initial snapshot.
     let resp = env
         .app
         .clone()
         .oneshot(
             Request::builder()
                 .uri("/api/events")
-                .header("cookie", &cookie)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1114,46 +1073,11 @@ async fn auth_flow_cookies_and_csrf() {
             .unwrap()
             .starts_with("text/event-stream")
     );
-
-    // create with cookie works; CSRF rejects form content type.
-    let (st, _, _) = env
-        .req_headers(
-            Method::POST,
-            "/api/jobs",
-            Some(json!({"kind":"uri","uris":["http://example.com/x"]})),
-            &[("cookie", &cookie)],
-        )
-        .await;
-    assert_eq!(st, StatusCode::CREATED);
-    let (st, _, _) = env
-        .req_headers(
-            Method::POST,
-            "/api/queue/pause",
-            None,
-            &[("cookie", &cookie), ("content-type", "text/plain")],
-        )
-        .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-
-    // logout invalidates the cookie
-    let (st, _, _) = env
-        .req_headers(
-            Method::POST,
-            "/api/auth/logout",
-            None,
-            &[("cookie", &cookie)],
-        )
-        .await;
-    assert_eq!(st, StatusCode::NO_CONTENT);
-    let (st, _, _) = env
-        .req_headers(Method::GET, "/api/jobs", None, &[("cookie", &cookie)])
-        .await;
-    assert_eq!(st, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
-async fn no_password_allows_everything() {
-    let env = TestEnv::new(None).await;
+async fn api_and_sse_are_open_without_auth() {
+    let env = TestEnv::new().await;
     let (st, _, _) = env.req(Method::GET, "/api/jobs", None).await;
     assert_eq!(st, StatusCode::OK);
     let resp = env
@@ -1216,7 +1140,7 @@ async fn create_queue(env: &TestEnv, body: Value) -> Queue {
 
 #[tokio::test]
 async fn queues_crud_validation_and_order() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     let (st, v, _) = env.req(Method::GET, "/api/queues", None).await;
     assert_eq!(st, StatusCode::OK);
     let list: Vec<Queue> = serde_json::from_value(v).unwrap();
@@ -1383,7 +1307,7 @@ async fn queues_crud_validation_and_order() {
 
 #[tokio::test]
 async fn jobs_in_queues_and_delete_with_move() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     let night = create_queue(&env, json!({"name": "Night"})).await;
     let day = create_queue(&env, json!({"name": "Day"})).await;
 
@@ -1561,7 +1485,7 @@ async fn jobs_in_queues_and_delete_with_move() {
 
 #[tokio::test]
 async fn queues_sse_events_emit_on_change_only() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     let mut rx = env.state.events.subscribe();
     let q = create_queue(&env, json!({"name": "Night"})).await;
     // Drain until we see the queues frame for creation.
@@ -1584,7 +1508,7 @@ async fn queues_sse_events_emit_on_change_only() {
 
 #[tokio::test]
 async fn dispatcher_multi_queue_caps_order_and_pause() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     env.set_setting(json!({"maxConcurrent": 2})).await;
     let q1 = create_queue(&env, json!({"name": "Q1", "maxConcurrent": 1})).await;
     let q2 = create_queue(&env, json!({"name": "Q2", "maxConcurrent": 1})).await;
@@ -1647,7 +1571,7 @@ async fn dispatcher_multi_queue_caps_order_and_pause() {
 
 #[tokio::test]
 async fn dispatcher_queue_order_and_closed_window() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     env.set_setting(json!({"maxConcurrent": 1})).await;
     let first = create_queue(&env, json!({"name": "First"})).await;
     let second = create_queue(&env, json!({"name": "Second"})).await;
@@ -1723,7 +1647,7 @@ async fn dispatcher_queue_order_and_closed_window() {
 
 #[tokio::test]
 async fn speed_rules_apply_effective_and_survive_settings_and_respawn() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     // Fallback settings.
     env.set_setting(json!({
         "maxOverallDownloadLimit": 12345,
@@ -1898,7 +1822,7 @@ async fn speed_rules_apply_effective_and_survive_settings_and_respawn() {
 
 #[tokio::test]
 async fn stop_downloads_rule_pauses_blocks_and_resumes() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     let j1 = env.create_uri(vec!["http://example.com/one.bin"]).await;
     let j2 = env.create_uri(vec!["http://example.com/two.bin"]).await;
     env.dispatch().await;
@@ -1974,7 +1898,7 @@ async fn stop_downloads_rule_pauses_blocks_and_resumes() {
 
 #[tokio::test]
 async fn speed_rule_validation_and_non_matching_rule() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     let (st, v, _) = env
         .req(
             Method::POST,
@@ -2075,7 +1999,7 @@ async fn speed_rule_validation_and_non_matching_rule() {
 
 #[tokio::test]
 async fn closed_queue_job_with_gid_is_not_unpaused_by_reconcile() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     let closed = create_queue(
         &env,
         json!({"name": "ClosedGid", "schedule": closed_window_schedule()}),
@@ -2122,7 +2046,7 @@ async fn closed_queue_job_with_gid_is_not_unpaused_by_reconcile() {
 #[tokio::test]
 async fn run_dispatcher_wakes_on_notify_and_starts_work() {
     use std::time::Duration;
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     env.set_setting(json!({"maxConcurrent": 1})).await;
     let closed = create_queue(
         &env,
@@ -2165,7 +2089,7 @@ async fn run_dispatcher_wakes_on_notify_and_starts_work() {
 
 #[tokio::test]
 async fn bandwidth_applier_only_calls_aria2_when_pair_changes() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     // First application sets last_limits.
     bandwidth::apply_effective_limits(&env.state).await;
     let before = env
@@ -2217,7 +2141,7 @@ async fn bandwidth_applier_only_calls_aria2_when_pair_changes() {
 
 #[tokio::test]
 async fn queues_stopped_by_default_and_manual_job_start_override() {
-    let env = TestEnv::new_paused_default(None).await;
+    let env = TestEnv::new_paused_default().await;
     let (st, v, _) = env.req(Method::GET, "/api/queues", None).await;
     assert_eq!(st, StatusCode::OK);
     let list: Vec<Queue> = serde_json::from_value(v).unwrap();
@@ -2311,7 +2235,7 @@ async fn queues_stopped_by_default_and_manual_job_start_override() {
 
 #[tokio::test]
 async fn stop_all_pauses_active_downloads_and_clears_manual_starts() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     env.set_setting(json!({"maxConcurrent": 2})).await;
     let j1 = env.create_uri(vec!["http://example.com/s1.bin"]).await;
     let j2 = env.create_uri(vec!["http://example.com/s2.bin"]).await;
@@ -2369,7 +2293,7 @@ async fn stop_all_pauses_active_downloads_and_clears_manual_starts() {
 
 #[tokio::test]
 async fn manual_job_start_works_for_closed_window_queue_and_respects_caps() {
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     env.set_setting(json!({"maxConcurrent": 1})).await;
     let closed = create_queue(
         &env,
@@ -2425,7 +2349,7 @@ async fn manual_job_start_works_for_closed_window_queue_and_respects_caps() {
 #[tokio::test]
 async fn magnet_accepts_uppercase_and_survives_followed_by_handoff() {
     use ariawebui::aria2::gateway::DlStatus;
-    let env = TestEnv::new(None).await;
+    let env = TestEnv::new().await;
     let (st, v) = env
         .create_uri_full(json!({
             "kind": "magnet",
