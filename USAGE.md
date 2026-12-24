@@ -181,6 +181,17 @@ enable-dht=true
   files from disk. The chevron expands a details row with full source links,
   folder, done/total, ETA, connections, error text, schedule countdown + inline
   edit, queued reorder ↑/↓ inside the queue, and move to another queue.
+- **Selecting several downloads**: tick the checkbox at the left of each row, or
+  Shift-click a row checkbox to select the whole range from the last one you
+  clicked. The header checkbox selects all downloads in the active queue (a dash
+  means only some are selected). A small floating island appears at the bottom
+  right with the selected count and **Start** (resume paused, start
+  queued/scheduled now, retry failed/canceled), **Stop** (pause downloading,
+  cancel queued/scheduled), **Delete** (asks for confirmation, with an option to
+  also delete files from disk), and **×** to clear the selection. Buttons are
+  disabled when none of the selected downloads can use them; a mixed selection
+  applies the action only to the jobs that support it. The selection stays
+  after Start/Stop, drops deleted jobs, and clears when you switch queues.
 - **Reordering columns**: drag a column header onto another header, or open
   **Columns** and use the left/right buttons (touch/keyboard friendly). Use
   **Reset** to restore the default order. The order is saved in the
