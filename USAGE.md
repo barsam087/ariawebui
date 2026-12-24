@@ -185,6 +185,11 @@ enable-dht=true
   **Columns** and use the left/right buttons (touch/keyboard friendly). Use
   **Reset** to restore the default order. The order is saved in the
   `awui_columns` cookie for that browser.
+- **Sorting the queue**: when the active queue has at least two queued jobs,
+  open **Sort queue** and choose Name (A–Z / Z–A), Oldest/Newest added first,
+  Smallest/Largest first, or Least/Most progress first. Sorting rewrites the
+  queue's persisted dispatch order; ties keep their existing relative order.
+  The per-job up/down buttons remain available for fine-tuning.
 - **Add download**: paste one or more HTTP/HTTPS/FTP URLs or a `magnet:` link
   per line, or upload a `.torrent` / `.metalink` file. Optional: queue,
   subdirectory under `/downloads`, per-job speed limit (KB/s), option JSON,

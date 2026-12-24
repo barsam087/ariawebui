@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import {
+  ArrowUpDown,
   ChevronLeft,
   ChevronRight,
   Columns3,
@@ -19,6 +20,7 @@ import {
   type ColumnId,
 } from '../columns';
 import { serverNow } from '../format';
+import { QUEUE_SORT_OPTIONS, sortQueueJobs, type QueueSortOption } from '../queueSort';
 import { useApp } from '../store';
 import type { Job, Queue, Status } from '../types';
 import { DownloadRow } from './DownloadRow';
@@ -77,7 +79,7 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
   const [columns, setColumns] = useState<ColumnId[]>(() => loadColumnOrder());
   const [dragId, setDragId] = useState<ColumnId | null>(null);
   const [overId, setOverId] = useState<ColumnId | null>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [menu, setMenu] = useState<'columns' | 'sort' | null>(null);
   const [reordering, setReordering] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -92,14 +94,14 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
   const hasScheduled = useMemo(() => orderedJobs.some((j) => j.status === 'scheduled'), [orderedJobs]);
   const now = useNow(hasScheduled);
 
-  // Close the column-order popover on outside click or Escape.
+  // Close the open popover on outside click or Escape.
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!menu) return;
     const onPointerDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenu(null);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMenuOpen(false);
+      if (e.key === 'Escape') setMenu(null);
     };
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('keydown', onKey);
@@ -107,7 +109,7 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKey);
     };
-  }, [menuOpen]);
+  }, [menu]);
 
   const applyColumnOrder = useCallback((next: ColumnId[]) => {
     setColumns(next);
@@ -167,6 +169,32 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
     [activeQueue?.id, push, refresh],
   );
 
+  const sortQueued = useCallback(
+    async (option: QueueSortOption) => {
+      const queue = queuedRef.current;
+      const queueId = activeQueue?.id;
+      setMenu(null);
+      if (!queueId || reorderingRef.current || queue.length < 2) return;
+      const sorted = sortQueueJobs(queue, option.field, option.direction);
+      const ids = sorted.map((j) => j.id);
+      if (ids.every((id, index) => id === queue[index].id)) return;
+      reorderingRef.current = true;
+      setReordering(true);
+      try {
+        await api.reorderQueueJobs(queueId, ids);
+        push(`Queue sorted: ${option.label}.`, 'success');
+      } catch (err) {
+        const message = err instanceof ApiError ? err.message : 'Network error';
+        push(`Sort failed: ${message}`, 'error');
+        void refresh();
+      } finally {
+        reorderingRef.current = false;
+        setReordering(false);
+      }
+    },
+    [activeQueue?.id, push, refresh],
+  );
+
   const stickyActions = columns[columns.length - 1] === 'actions';
   const activeQueueName = activeQueue?.name ?? 'this queue';
   const downloading = orderedJobs.filter((j) => j.status === 'downloading').length;
@@ -201,16 +229,58 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
           </span>
           <button
             type="button"
-            className={`btn btn-sm ${menuOpen ? 'border-cobalt/50 bg-cobalt/10 text-cobalt' : ''}`}
+            className={`btn btn-sm ${menu === 'sort' ? 'border-cobalt/50 bg-cobalt/10 text-cobalt' : ''}`}
             aria-haspopup="true"
-            aria-expanded={menuOpen}
-            onClick={() => setMenuOpen((v) => !v)}
+            aria-expanded={menu === 'sort'}
+            disabled={queuedJobs.length < 2 || reordering}
+            title={
+              queuedJobs.length < 2
+                ? 'Add at least two queued downloads to sort the queue'
+                : 'Sort queued downloads in this queue'
+            }
+            onClick={() => setMenu((v) => (v === 'sort' ? null : 'sort'))}
+          >
+            <ArrowUpDown className="h-3.5 w-3.5" aria-hidden="true" />
+            Sort queue
+          </button>
+          <button
+            type="button"
+            className={`btn btn-sm ${menu === 'columns' ? 'border-cobalt/50 bg-cobalt/10 text-cobalt' : ''}`}
+            aria-haspopup="true"
+            aria-expanded={menu === 'columns'}
+            onClick={() => setMenu((v) => (v === 'columns' ? null : 'columns'))}
           >
             <Columns3 className="h-3.5 w-3.5" aria-hidden="true" />
             Columns
           </button>
 
-          {menuOpen && (
+          {menu === 'sort' && (
+            <div className="absolute top-full right-0 z-20 mt-2 w-60 rounded-xl border border-line-strong bg-[#0d141d] p-2 shadow-[0_24px_60px_-12px_rgba(0,0,0,0.9)]">
+              <div className="px-2 pt-1 pb-2 text-[10px] font-semibold tracking-[0.14em] text-muted uppercase">
+                Sort queued downloads
+              </div>
+              <ul className="space-y-0.5">
+                {QUEUE_SORT_OPTIONS.map((option) => (
+                  <li key={option.id}>
+                    <button
+                      type="button"
+                      disabled={reordering}
+                      onClick={() => void sortQueued(option)}
+                      className="flex w-full cursor-pointer items-center rounded-lg px-2 py-1.5 text-left text-xs leading-5 text-ink-2 transition-colors hover:bg-white/[0.04] hover:text-ink focus-visible:outline-2 focus-visible:outline-cobalt disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      {option.label}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <p className="px-2 pt-2 pb-1 text-[10px] leading-4 text-muted">
+                Rewrites the dispatch order of {queuedJobs.length} queued download
+                {queuedJobs.length === 1 ? '' : 's'} in {activeQueueName}.
+              </p>
+            </div>
+          )}
+
+          {menu === 'columns' && (
             <div className="absolute top-full right-0 z-20 mt-2 w-72 rounded-xl border border-line-strong bg-[#0d141d] p-2 shadow-[0_24px_60px_-12px_rgba(0,0,0,0.9)]">
               <div className="flex items-center justify-between gap-2 px-2 pt-1 pb-2">
                 <span className="text-[10px] font-semibold tracking-[0.14em] text-muted uppercase">
