@@ -77,7 +77,7 @@ function ToastViewport({
     <div
       aria-live="polite"
       aria-atomic="false"
-      className="pointer-events-none fixed right-3 bottom-3 z-[70] flex w-[min(24rem,calc(100vw-1.5rem))] flex-col gap-2"
+      className="toast-viewport pointer-events-none fixed right-3 bottom-3 z-[70] flex w-[min(24rem,calc(100vw-1.5rem))] flex-col gap-2"
     >
       {toasts.map((t) => (
         <div

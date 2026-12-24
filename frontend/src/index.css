@@ -71,6 +71,21 @@ body {
   background-clip: padding-box;
 }
 
+/* The bulk-action island sets data-bulk-bar on <html>; lift toasts above it. */
+.toast-viewport {
+  transition: bottom 0.18s ease;
+}
+
+html[data-bulk-bar="open"] .toast-viewport {
+  bottom: 8rem;
+}
+
+@media (min-width: 640px) {
+  html[data-bulk-bar="open"] .toast-viewport {
+    bottom: 6rem;
+  }
+}
+
 select.field option {
   background-color: #101720;
   color: #e8eef6;

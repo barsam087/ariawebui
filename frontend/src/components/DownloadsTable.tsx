@@ -1,15 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import {
   ArrowUpDown,
+  Check,
   ChevronLeft,
   ChevronRight,
   Columns3,
   GripVertical,
   HardDriveDownload,
+  LoaderCircle,
+  Play,
   Plus,
   RotateCcw,
+  Square,
+  Trash2,
+  X,
 } from 'lucide-react';
 import { ApiError, api } from '../api';
+import { mapWithConcurrency, planBulkStart, planBulkStop } from '../bulkActions';
 import {
   COLUMNS,
   DEFAULT_COLUMN_ORDER,
@@ -27,6 +34,32 @@ import { DownloadRow } from './DownloadRow';
 import { useToast } from './Toasts';
 
 const COLUMN_LABEL = Object.fromEntries(COLUMNS.map((c) => [c.id, c.label])) as Record<ColumnId, string>;
+
+type BulkAction = 'start' | 'stop' | 'delete';
+
+function isUnauthorized(reason: unknown): boolean {
+  return reason instanceof ApiError && reason.status === 401;
+}
+
+function errorText(reason: unknown): string {
+  return reason instanceof ApiError ? reason.message : 'Network error';
+}
+
+/** Count fulfilled calls and remember the first failure from settled results. */
+function summarizeOutcomes<T>(outcomes: PromiseSettledResult<T>[]) {
+  let ok = 0;
+  let firstError: unknown = null;
+  let unauthorized = false;
+  for (const outcome of outcomes) {
+    if (outcome.status === 'fulfilled') {
+      ok += 1;
+    } else {
+      if (firstError === null) firstError = outcome.reason;
+      if (isUnauthorized(outcome.reason)) unauthorized = true;
+    }
+  }
+  return { ok, failed: outcomes.length - ok, firstError, unauthorized };
+}
 
 const STATUS_RANK: Record<Status, number> = {
   downloading: 0,
@@ -83,7 +116,20 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
   const [reordering, setReordering] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [bulkPending, setBulkPending] = useState<BulkAction | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [bulkDeleteFiles, setBulkDeleteFiles] = useState(false);
+  const selectedRef = useRef(selected);
+  const lastSelectedIdRef = useRef<string | null>(null);
+  const selectAllRef = useRef<HTMLInputElement>(null);
+  const bulkPendingRef = useRef(false);
+  selectedRef.current = selected;
+  bulkPendingRef.current = bulkPending !== null;
+
   const orderedJobs = useMemo(() => sortJobs(jobs), [jobs]);
+  const orderedJobsRef = useRef<Job[]>(orderedJobs);
+  orderedJobsRef.current = orderedJobs;
   const queuedJobs = useMemo(() => orderedJobs.filter((j) => j.status === 'queued'), [orderedJobs]);
   const queuedIds = useMemo(() => new Set(queuedJobs.map((j) => j.id)), [queuedJobs]);
   const queuedRef = useRef<Job[]>(queuedJobs);
@@ -93,6 +139,61 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
 
   const hasScheduled = useMemo(() => orderedJobs.some((j) => j.status === 'scheduled'), [orderedJobs]);
   const now = useNow(hasScheduled);
+
+  const selectedJobs = useMemo(
+    () => orderedJobs.filter((j) => selected.has(j.id)),
+    [orderedJobs, selected],
+  );
+  const selectedCount = selectedJobs.length;
+  const allSelected = orderedJobs.length > 0 && selectedCount === orderedJobs.length;
+  const someSelected = selectedCount > 0 && !allSelected;
+  const startPlan = useMemo(() => planBulkStart(selectedJobs), [selectedJobs]);
+  const stopPlan = useMemo(() => planBulkStop(selectedJobs), [selectedJobs]);
+  const bulkBusy = bulkPending !== null;
+  const islandOpen = selectedCount > 0;
+
+  // Drop IDs that disappeared (deleted, moved to another queue) or no longer belong to this queue.
+  useEffect(() => {
+    const visible = new Set(orderedJobs.map((j) => j.id));
+    const current = selectedRef.current;
+    if ([...current].every((id) => visible.has(id))) return;
+    const next = new Set([...current].filter((id) => visible.has(id)));
+    selectedRef.current = next;
+    setSelected(next);
+  }, [orderedJobs]);
+
+  useEffect(() => {
+    if (selectedCount === 0) {
+      setConfirmingDelete(false);
+      setBulkDeleteFiles(false);
+    }
+  }, [selectedCount]);
+
+  useEffect(() => {
+    if (selectAllRef.current) selectAllRef.current.indeterminate = someSelected;
+  }, [someSelected, orderedJobs.length]);
+
+  // Keep bottom-right toasts clear of the floating bulk-action island.
+  useEffect(() => {
+    const root = document.documentElement;
+    if (islandOpen) root.dataset.bulkBar = 'open';
+    else delete root.dataset.bulkBar;
+    return () => {
+      delete root.dataset.bulkBar;
+    };
+  }, [islandOpen]);
+
+  useEffect(() => {
+    if (!confirmingDelete) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !bulkPendingRef.current) {
+        setConfirmingDelete(false);
+        setBulkDeleteFiles(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [confirmingDelete]);
 
   // Close the open popover on outside click or Escape.
   useEffect(() => {
@@ -195,6 +296,190 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
     [activeQueue?.id, push, refresh],
   );
 
+  const commitSelected = useCallback((next: Set<string>) => {
+    selectedRef.current = next;
+    setSelected(next);
+  }, []);
+
+  const toggleSelected = useCallback(
+    (jobId: string, shiftKey: boolean) => {
+      if (bulkPendingRef.current) return;
+      const jobsNow = orderedJobsRef.current;
+      const targetIndex = jobsNow.findIndex((j) => j.id === jobId);
+      if (targetIndex < 0) return;
+      const current = selectedRef.current;
+      const next = new Set(current);
+      const anchorId = lastSelectedIdRef.current;
+      const anchorIndex = anchorId ? jobsNow.findIndex((j) => j.id === anchorId) : -1;
+      if (shiftKey && anchorIndex >= 0) {
+        // Apply the checkbox's new state to the whole range from the last anchor.
+        const shouldSelect = !current.has(jobId);
+        const from = Math.min(anchorIndex, targetIndex);
+        const to = Math.max(anchorIndex, targetIndex);
+        for (let i = from; i <= to; i += 1) {
+          if (shouldSelect) next.add(jobsNow[i].id);
+          else next.delete(jobsNow[i].id);
+        }
+      } else {
+        if (current.has(jobId)) next.delete(jobId);
+        else next.add(jobId);
+        lastSelectedIdRef.current = jobId;
+      }
+      commitSelected(next);
+      setConfirmingDelete(false);
+      setBulkDeleteFiles(false);
+    },
+    [commitSelected],
+  );
+
+  const toggleAll = useCallback(() => {
+    if (bulkPendingRef.current) return;
+    const jobsNow = orderedJobsRef.current;
+    const all = jobsNow.length > 0 && jobsNow.every((j) => selectedRef.current.has(j.id));
+    lastSelectedIdRef.current = null;
+    commitSelected(all ? new Set() : new Set(jobsNow.map((j) => j.id)));
+    setConfirmingDelete(false);
+    setBulkDeleteFiles(false);
+  }, [commitSelected]);
+
+  const clearSelection = useCallback(() => {
+    if (bulkPendingRef.current) return;
+    lastSelectedIdRef.current = null;
+    commitSelected(new Set());
+    setConfirmingDelete(false);
+    setBulkDeleteFiles(false);
+  }, [commitSelected]);
+
+  const bulkStart = async () => {
+    if (bulkPendingRef.current || startPlan.length === 0) return;
+    bulkPendingRef.current = true;
+    setBulkPending('start');
+    try {
+      const outcomes = await mapWithConcurrency(startPlan, 4, ({ job, action }) =>
+        api.action(job.id, action),
+      );
+      const { ok, failed, firstError, unauthorized } = summarizeOutcomes(outcomes);
+      if (failed === 0) {
+        push(`Started ${ok} selected download${ok === 1 ? '' : 's'}.`, 'success');
+      } else if (ok === 0) {
+        push(
+          `Start failed for ${failed} selected download${failed === 1 ? '' : 's'}: ${errorText(firstError)}`,
+          'error',
+        );
+      } else {
+        push(
+          `Started ${ok} of ${outcomes.length} selected downloads. ${failed} failed: ${errorText(firstError)}`,
+          'error',
+        );
+      }
+      if (unauthorized) return;
+      if (failed > 0) void refresh();
+    } finally {
+      bulkPendingRef.current = false;
+      setBulkPending(null);
+    }
+  };
+
+  const bulkStop = async () => {
+    if (bulkPendingRef.current || stopPlan.length === 0) return;
+    bulkPendingRef.current = true;
+    setBulkPending('stop');
+    try {
+      const outcomes = await mapWithConcurrency(stopPlan, 4, ({ job, action }) =>
+        api.action(job.id, action),
+      );
+      const { ok, failed, firstError, unauthorized } = summarizeOutcomes(outcomes);
+      if (failed === 0) {
+        push(`Stopped ${ok} selected download${ok === 1 ? '' : 's'}.`, 'success');
+      } else if (ok === 0) {
+        push(
+          `Stop failed for ${failed} selected download${failed === 1 ? '' : 's'}: ${errorText(firstError)}`,
+          'error',
+        );
+      } else {
+        push(
+          `Stopped ${ok} of ${outcomes.length} selected downloads. ${failed} failed: ${errorText(firstError)}`,
+          'error',
+        );
+      }
+      if (unauthorized) return;
+      if (failed > 0) void refresh();
+    } finally {
+      bulkPendingRef.current = false;
+      setBulkPending(null);
+    }
+  };
+
+  const bulkDelete = async () => {
+    if (bulkPendingRef.current || selectedJobs.length === 0) return;
+    const targets = selectedJobs;
+    const deleteFiles = bulkDeleteFiles;
+    bulkPendingRef.current = true;
+    setBulkPending('delete');
+    try {
+      const outcomes = await mapWithConcurrency(targets, 4, (job) =>
+        api.deleteJob(job.id, deleteFiles),
+      );
+      const removedIds: string[] = [];
+      let ok = 0;
+      let files = 0;
+      let failed = 0;
+      let firstError: unknown = null;
+      let unauthorized = false;
+      outcomes.forEach((outcome, index) => {
+        if (outcome.status === 'fulfilled') {
+          ok += 1;
+          files += outcome.value.filesDeleted.length;
+          removedIds.push(targets[index].id);
+        } else {
+          failed += 1;
+          if (firstError === null) firstError = outcome.reason;
+          if (isUnauthorized(outcome.reason)) unauthorized = true;
+        }
+      });
+
+      if (removedIds.length > 0) {
+        const removed = new Set(removedIds);
+        if (lastSelectedIdRef.current && removed.has(lastSelectedIdRef.current)) {
+          lastSelectedIdRef.current = null;
+        }
+        const next = new Set(selectedRef.current);
+        for (const id of removedIds) next.delete(id);
+        commitSelected(next);
+      }
+
+      if (failed === 0) {
+        if (deleteFiles) {
+          push(
+            files > 0
+              ? `Deleted ${ok} selected download${ok === 1 ? '' : 's'} and removed ${files} file${files === 1 ? '' : 's'}.`
+              : `Deleted ${ok} selected download${ok === 1 ? '' : 's'}. Files kept on disk (shared with another job, missing, or outside downloads).`,
+            files > 0 ? 'success' : 'info',
+          );
+        } else {
+          push(
+            `Deleted ${ok} selected download${ok === 1 ? '' : 's'}. Files kept on disk.`,
+            'success',
+          );
+        }
+        setConfirmingDelete(false);
+        setBulkDeleteFiles(false);
+      } else {
+        const fileNote = deleteFiles && files > 0 ? ` and removed ${files} file${files === 1 ? '' : 's'}` : '';
+        push(
+          ok > 0
+            ? `Deleted ${ok} of ${targets.length} selected downloads${fileNote}. ${failed} failed: ${errorText(firstError)}`
+            : `Delete failed for ${failed} selected download${failed === 1 ? '' : 's'}: ${errorText(firstError)}`,
+          'error',
+        );
+        if (!unauthorized) void refresh();
+      }
+    } finally {
+      bulkPendingRef.current = false;
+      setBulkPending(null);
+    }
+  };
+
   const stickyActions = columns[columns.length - 1] === 'actions';
   const activeQueueName = activeQueue?.name ?? 'this queue';
   const downloading = orderedJobs.filter((j) => j.status === 'downloading').length;
@@ -204,7 +489,7 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
   ).length;
 
   return (
-    <section className="panel" aria-label="Downloads">
+    <section className={`panel ${islandOpen ? 'mb-24 sm:mb-20' : ''}`} aria-label="Downloads">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3.5 sm:px-5">
         <div className="min-w-0">
           <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
@@ -340,6 +625,7 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
       <div className={`overflow-x-auto ${orderedJobs.length > 0 ? 'rounded-b-xl' : ''}`}>
         <table className="w-full min-w-[1000px] table-fixed border-collapse text-left">
           <colgroup>
+            <col style={{ width: 40 }} />
             {columns.map((id) => {
               const width = COLUMNS.find((c) => c.id === id)?.width;
               return <col key={id} style={width ? { width } : undefined} />;
@@ -347,6 +633,25 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
           </colgroup>
           <thead>
             <tr className="border-b border-line bg-[#0c131c]">
+              <th
+                scope="col"
+                className="sticky left-0 z-10 w-10 bg-[#0c131c] px-2 py-2.5 shadow-[14px_0_18px_-16px_rgba(0,0,0,0.95)]"
+              >
+                <span className="flex items-center justify-center">
+                  <input
+                    ref={selectAllRef}
+                    type="checkbox"
+                    checked={allSelected}
+                    disabled={orderedJobs.length === 0 || bulkBusy}
+                    onChange={toggleAll}
+                    aria-label={
+                      allSelected ? 'Clear selection' : `Select all ${orderedJobs.length} downloads`
+                    }
+                    title={allSelected ? 'Clear selection' : 'Select all downloads in this queue'}
+                    className="h-4 w-4 cursor-pointer accent-cobalt disabled:cursor-not-allowed disabled:opacity-40"
+                  />
+                </span>
+              </th>
               {columns.map((id) => {
                 const label = COLUMN_LABEL[id];
                 const isActions = id === 'actions';
@@ -403,6 +708,9 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
                   canMoveDown={qIndex >= 0 && qIndex < queuedJobs.length - 1}
                   reordering={reordering}
                   stickyActions={stickyActions}
+                  selected={selected.has(job.id)}
+                  selectionDisabled={bulkBusy}
+                  onToggleSelected={toggleSelected}
                   onMoveQueued={moveQueued}
                 />
               );
@@ -427,6 +735,142 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
             <Plus className="h-4 w-4" aria-hidden="true" />
             Add download
           </button>
+        </div>
+      )}
+
+      {islandOpen && (
+        <div
+          role="region"
+          aria-label="Bulk actions for selected downloads"
+          className="fixed right-3 bottom-3 z-20 sm:right-6 sm:bottom-6"
+        >
+          {confirmingDelete ? (
+            <div className="sheet-in flex max-w-[calc(100vw-1.5rem)] flex-wrap items-center gap-x-2.5 gap-y-2 rounded-2xl border border-berry/40 bg-[#160e15]/95 p-2 pr-2 pl-3 shadow-[0_24px_70px_-12px_rgba(0,0,0,0.95)] ring-1 ring-white/[0.03] backdrop-blur-xl">
+              <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-berry/30 bg-berry/10 text-berry">
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <div className="text-xs leading-4 font-semibold text-ink">
+                  Delete {selectedCount} selected download{selectedCount === 1 ? '' : 's'}?
+                </div>
+                <label
+                  className="mt-1 flex cursor-pointer items-center gap-1.5 text-[11px] leading-4 text-muted"
+                  title="Files are only removed when they are inside the downloads folder and not shared with another download."
+                >
+                  <input
+                    type="checkbox"
+                    className="h-3.5 w-3.5 cursor-pointer accent-berry disabled:cursor-not-allowed disabled:opacity-40"
+                    checked={bulkDeleteFiles}
+                    disabled={bulkBusy}
+                    onChange={(e) => setBulkDeleteFiles(e.target.checked)}
+                  />
+                  Also delete files from disk
+                </label>
+              </div>
+              <div className="ml-auto flex items-center gap-1.5">
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  disabled={bulkBusy}
+                  onClick={() => {
+                    setConfirmingDelete(false);
+                    setBulkDeleteFiles(false);
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-danger whitespace-nowrap"
+                  disabled={bulkBusy}
+                  onClick={() => void bulkDelete()}
+                >
+                  {bulkPending === 'delete' ? (
+                    <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  {bulkPending === 'delete' ? 'Deleting…' : 'Delete'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="sheet-in flex max-w-[calc(100vw-1.5rem)] flex-wrap items-center gap-x-1.5 gap-y-2 rounded-2xl border border-line-strong bg-[#0d141d]/95 p-2 pl-3 shadow-[0_24px_70px_-12px_rgba(0,0,0,0.95)] ring-1 ring-white/[0.03] backdrop-blur-xl">
+              <div className="mr-1 flex items-center gap-2">
+                <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full border border-cobalt/30 bg-cobalt/15 text-cobalt">
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                </span>
+                <span
+                  aria-live="polite"
+                  className="text-xs leading-4 font-semibold whitespace-nowrap text-ink tabular-nums"
+                >
+                  {selectedCount} selected
+                </span>
+                <button
+                  type="button"
+                  className="icon-btn h-6 w-6 rounded-md"
+                  aria-label="Clear selection"
+                  title="Clear selection"
+                  disabled={bulkBusy}
+                  onClick={clearSelection}
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+              <span aria-hidden="true" className="hidden h-6 w-px bg-line-strong sm:block" />
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={bulkBusy || startPlan.length === 0}
+                  onClick={() => void bulkStart()}
+                  title={
+                    startPlan.length > 0
+                      ? `Start ${startPlan.length} selected download${startPlan.length === 1 ? '' : 's'}`
+                      : 'Selected downloads are already running or finished'
+                  }
+                  className="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-go/30 bg-go/10 px-2.5 text-xs leading-4 font-semibold whitespace-nowrap text-go transition-colors hover:border-go/50 hover:bg-go/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-go disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:border-go/30 disabled:hover:bg-go/10"
+                >
+                  {bulkPending === 'start' ? (
+                    <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  {bulkPending === 'start' ? 'Starting…' : 'Start'}
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkBusy || stopPlan.length === 0}
+                  onClick={() => void bulkStop()}
+                  title={
+                    stopPlan.length > 0
+                      ? `Stop ${stopPlan.length} selected download${stopPlan.length === 1 ? '' : 's'} (pause running, cancel queued)`
+                      : 'Selected downloads have nothing to stop'
+                  }
+                  className="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-signal/30 bg-signal/10 px-2.5 text-xs leading-4 font-semibold whitespace-nowrap text-signal transition-colors hover:border-signal/50 hover:bg-signal/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:border-signal/30 disabled:hover:bg-signal/10"
+                >
+                  {bulkPending === 'stop' ? (
+                    <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Square className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  {bulkPending === 'stop' ? 'Stopping…' : 'Stop'}
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() => {
+                    setBulkDeleteFiles(false);
+                    setConfirmingDelete(true);
+                  }}
+                  title={`Delete ${selectedCount} selected download${selectedCount === 1 ? '' : 's'}`}
+                  className="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-berry/30 bg-berry/10 px-2.5 text-xs leading-4 font-semibold whitespace-nowrap text-berry transition-colors hover:border-berry/50 hover:bg-berry/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-berry disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:border-berry/30 disabled:hover:bg-berry/10"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Delete
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </section>

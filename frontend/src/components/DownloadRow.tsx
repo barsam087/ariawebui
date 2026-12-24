@@ -50,6 +50,9 @@ export interface DownloadRowProps {
   reordering: boolean;
   /** Keep the actions column visible when the table scrolls horizontally. */
   stickyActions?: boolean;
+  selected: boolean;
+  selectionDisabled: boolean;
+  onToggleSelected: (jobId: string, shiftKey: boolean) => void;
   onMoveQueued: (jobId: string, delta: -1 | 1) => void;
 }
 
@@ -283,6 +286,9 @@ function DownloadRowImpl({
   canMoveDown,
   reordering,
   stickyActions = false,
+  selected,
+  selectionDisabled,
+  onToggleSelected,
   onMoveQueued,
 }: DownloadRowProps) {
   const actions = useJobActions();
@@ -455,7 +461,7 @@ function DownloadRowImpl({
       : 'Stop and cancel'
     : 'Nothing to stop';
 
-  const detailColSpan = Math.max(columns.length, 1);
+  const detailColSpan = Math.max(columns.length + 1, 1);
   const hasControls = status === 'queued' || status === 'scheduled';
   const browserTz = localTimeZone();
   const tzLabel = job.timezone === browserTz ? 'local' : job.timezone;
@@ -466,13 +472,38 @@ function DownloadRowImpl({
 
   return (
     <>
-      <tr className="group border-b border-line/70 transition-colors hover:bg-white/[0.02]">
+      <tr
+        className={`group border-b border-line/70 transition-colors ${
+          selected ? 'bg-[#0e1c28] hover:bg-[#112533]' : 'hover:bg-white/[0.02]'
+        }`}
+      >
+        <td
+          className={`sticky left-0 z-10 w-10 px-2 py-3 align-middle shadow-[14px_0_18px_-16px_rgba(0,0,0,0.95)] ${
+            selected ? 'bg-[#0e1c28] group-hover:bg-[#112533]' : 'bg-sheet group-hover:bg-[#131c27]'
+          }`}
+        >
+          <span className="flex items-center justify-center">
+            <input
+              type="checkbox"
+              checked={selected}
+              disabled={selectionDisabled}
+              onChange={(e) => onToggleSelected(job.id, (e.nativeEvent as MouseEvent).shiftKey)}
+              aria-label={`${selected ? 'Deselect' : 'Select'} download: ${name}`}
+              title={selected ? 'Deselect download' : 'Select download (Shift-click for a range)'}
+              className="h-4 w-4 cursor-pointer accent-cobalt disabled:cursor-not-allowed disabled:opacity-40"
+            />
+          </span>
+        </td>
         {columns.map((column) => (
           <td
             key={column}
             className={`${CELL_CLASS[column]} ${
               column === 'actions' && stickyActions
-                ? 'sticky right-0 z-10 bg-sheet shadow-[-14px_0_18px_-16px_rgba(0,0,0,0.95)] group-hover:bg-[#131c27]'
+                ? `sticky right-0 z-10 shadow-[-14px_0_18px_-16px_rgba(0,0,0,0.95)] ${
+                    selected
+                      ? 'bg-[#0e1c28] group-hover:bg-[#112533]'
+                      : 'bg-sheet group-hover:bg-[#131c27]'
+                  }`
                 : ''
             }`}
           >
@@ -875,7 +906,10 @@ export const DownloadRow = memo(DownloadRowImpl, (prev, next) => {
   if (
     prev.queues !== next.queues ||
     prev.onMoveQueued !== next.onMoveQueued ||
-    prev.stickyActions !== next.stickyActions
+    prev.onToggleSelected !== next.onToggleSelected ||
+    prev.stickyActions !== next.stickyActions ||
+    prev.selected !== next.selected ||
+    prev.selectionDisabled !== next.selectionDisabled
   ) {
     return false;
   }
