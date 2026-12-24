@@ -106,6 +106,7 @@ export interface Settings {
   queuePaused: boolean;
   split: number;
   maxConnectionPerServer: number;
+  maxRetries: number;
 }
 
 export interface Health {

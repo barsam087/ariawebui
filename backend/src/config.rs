@@ -10,6 +10,9 @@ pub struct Config {
     pub rpc_port: u16,
     pub rpc_secret: Option<String>,
     pub poll_interval_ms: u64,
+    /// How long an active download may report zero download speed before the
+    /// poller removes it and applies the automatic retry policy.
+    pub stall_timeout_secs: u64,
 }
 
 fn env_nonempty(name: &str) -> Option<String> {
@@ -37,6 +40,7 @@ impl Config {
                 .unwrap_or(6800),
             rpc_secret: env_nonempty("ARIA2_RPC_SECRET"),
             poll_interval_ms: 1000,
+            stall_timeout_secs: 60,
         }
     }
 
@@ -51,6 +55,7 @@ impl Config {
             rpc_port,
             rpc_secret: Some("test-secret".into()),
             poll_interval_ms: 50,
+            stall_timeout_secs: 60,
         }
     }
 

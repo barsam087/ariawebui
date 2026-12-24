@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 fn db_now() -> i64 {
     std::time::SystemTime::now()
@@ -129,6 +129,15 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
                   PRAGMA user_version = 4;
                   COMMIT;";
         conn.execute_batch(v4)?;
+        version = 4;
+    }
+    if version < 5 {
+        // v5: per-job automatic retry counter (failed / stalled downloads).
+        let v5 = "BEGIN;
+                  ALTER TABLE jobs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0;
+                  PRAGMA user_version = 5;
+                  COMMIT;";
+        conn.execute_batch(v5)?;
     }
     Ok(())
 }
@@ -142,6 +151,7 @@ pub fn seed_settings(conn: &Connection, max_concurrent: u32) -> rusqlite::Result
         queue_paused: false,
         split: 5,
         max_connection_per_server: 5,
+        max_retries: 3,
     };
     let pairs = [
         ("maxConcurrent", json!(defaults.max_concurrent)),
@@ -160,6 +170,7 @@ pub fn seed_settings(conn: &Connection, max_concurrent: u32) -> rusqlite::Result
             "maxConnectionPerServer",
             json!(defaults.max_connection_per_server),
         ),
+        ("maxRetries", json!(defaults.max_retries)),
     ];
     for (k, v) in pairs {
         conn.execute(
@@ -172,7 +183,7 @@ pub fn seed_settings(conn: &Connection, max_concurrent: u32) -> rusqlite::Result
 
 const JOB_COLS: &str = "id, kind, source, source_file, name, dir, options, status, position, \
     scheduled_at, repeat_rule, timezone, aria2_gid, aria2_status, seeder, total_length, \
-    completed_length, error_code, error_message, created_at, started_at, finished_at, updated_at, queue_id, manual_start, paused_by_rule";
+    completed_length, error_code, error_message, created_at, started_at, finished_at, updated_at, queue_id, manual_start, paused_by_rule, retry_count";
 
 fn row_to_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
     let id: String = row.get(0)?;
@@ -201,6 +212,7 @@ fn row_to_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
     let queue_id: String = row.get(23)?;
     let manual_start: i64 = row.get(24)?;
     let paused_by_rule: i64 = row.get(25)?;
+    let retry_count: i64 = row.get(26)?;
 
     let uris: Option<Vec<String>> = source.and_then(|s| serde_json::from_str(&s).ok());
     let options: Map<String, Value> = serde_json::from_str(&options_s).unwrap_or_default();
@@ -230,6 +242,7 @@ fn row_to_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
         seeder: seeder != 0,
         manual_start: manual_start != 0,
         paused_by_rule: paused_by_rule != 0,
+        retry_count: retry_count.max(0) as u32,
         updated_at,
         download_speed: None,
         upload_speed: None,
@@ -246,8 +259,8 @@ pub fn insert_job(conn: &Connection, job: &Job) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO jobs (id, kind, source, source_file, name, dir, options, status, position, \
          scheduled_at, repeat_rule, timezone, aria2_gid, aria2_status, seeder, total_length, \
-         completed_length, error_code, error_message, created_at, started_at, finished_at, updated_at, queue_id, manual_start, paused_by_rule) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26)",
+         completed_length, error_code, error_message, created_at, started_at, finished_at, updated_at, queue_id, manual_start, paused_by_rule, retry_count) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27)",
         params![
             job.id,
             job.kind.as_str(),
@@ -275,6 +288,7 @@ pub fn insert_job(conn: &Connection, job: &Job) -> rusqlite::Result<()> {
             job.queue_id,
             job.manual_start as i64,
             job.paused_by_rule as i64,
+            job.retry_count as i64,
         ],
     )?;
     Ok(())
@@ -290,7 +304,7 @@ pub fn update_job(conn: &Connection, job: &Job) -> rusqlite::Result<()> {
          status=?8, position=?9, scheduled_at=?10, repeat_rule=?11, timezone=?12, aria2_gid=?13, \
          aria2_status=?14, seeder=?15, total_length=?16, completed_length=?17, error_code=?18, \
          error_message=?19, created_at=?20, started_at=?21, finished_at=?22, updated_at=?23, \
-         queue_id=?24, manual_start=?25, paused_by_rule=?26 WHERE id=?1",
+         queue_id=?24, manual_start=?25, paused_by_rule=?26, retry_count=?27 WHERE id=?1",
         params![
             job.id,
             job.kind.as_str(),
@@ -318,6 +332,7 @@ pub fn update_job(conn: &Connection, job: &Job) -> rusqlite::Result<()> {
             job.queue_id,
             job.manual_start as i64,
             job.paused_by_rule as i64,
+            job.retry_count as i64,
         ],
     )?;
     Ok(())
@@ -494,6 +509,7 @@ pub fn get_settings(conn: &Connection) -> rusqlite::Result<Settings> {
         max_concurrent: 3,
         split: 5,
         max_connection_per_server: 5,
+        max_retries: 3,
         ..Default::default()
     };
     let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
@@ -537,6 +553,11 @@ pub fn get_settings(conn: &Connection) -> rusqlite::Result<Settings> {
                     s.max_connection_per_server = n as u32;
                 }
             }
+            "maxRetries" => {
+                if let Some(n) = val.as_u64() {
+                    s.max_retries = n as u32;
+                }
+            }
             _ => {}
         }
     }
@@ -555,6 +576,7 @@ pub fn put_settings(conn: &Connection, s: &Settings) -> rusqlite::Result<()> {
         ("queuePaused", json!(s.queue_paused)),
         ("split", json!(s.split)),
         ("maxConnectionPerServer", json!(s.max_connection_per_server)),
+        ("maxRetries", json!(s.max_retries)),
     ];
     for (k, v) in pairs {
         conn.execute(
@@ -991,9 +1013,10 @@ mod tests {
         let v: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 4);
+        assert_eq!(v, 5);
         let s = get_settings(&conn).unwrap();
         assert_eq!(s.max_concurrent, 3);
+        assert_eq!(s.max_retries, 3);
         assert_eq!(s.max_overall_download_limit, 0);
         assert!(!s.queue_paused);
         let queues = list_queues(&conn).unwrap();
@@ -1046,12 +1069,13 @@ mod tests {
         let v: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 4);
+        assert_eq!(v, 5);
         let queues = list_queues(&conn).unwrap();
         assert!(queues.iter().all(|q| q.paused));
         let job = get_job(&conn, "old2").unwrap().unwrap();
         assert!(!job.manual_start);
         assert!(!job.paused_by_rule);
+        assert_eq!(job.retry_count, 0);
         let rule = get_speed_rule(&conn, "r-old").unwrap().unwrap();
         assert_eq!(rule.download_limit, 1000);
         assert!(!rule.stop_downloads);
@@ -1066,6 +1090,7 @@ mod tests {
             "BEGIN;
              ALTER TABLE jobs DROP COLUMN paused_by_rule;
              ALTER TABLE speed_rules DROP COLUMN stop_downloads;
+             ALTER TABLE jobs DROP COLUMN retry_count;
              PRAGMA user_version = 3;
              COMMIT;",
         )
@@ -1074,7 +1099,7 @@ mod tests {
         let v: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 4);
+        assert_eq!(v, 5);
         assert!(list_speed_rules(&conn).unwrap().is_empty());
     }
 
@@ -1097,7 +1122,7 @@ mod tests {
         let v: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 4);
+        assert_eq!(v, 5);
         let q = get_queue(&conn, "default").unwrap().unwrap();
         assert_eq!(q.name, "Default");
         assert!(q.paused);
@@ -1134,7 +1159,7 @@ mod tests {
         let v: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 4);
+        assert_eq!(v, 5);
         let job = get_job(&conn, "filejob").unwrap().unwrap();
         assert_eq!(job.queue_id, "default");
         assert_eq!(job.position, 2);
@@ -1155,6 +1180,7 @@ mod tests {
             queue_paused: true,
             split: 4,
             max_connection_per_server: 8,
+            max_retries: 4,
         };
         put_settings(&conn, &s).unwrap();
         let back = get_settings(&conn).unwrap();
@@ -1165,6 +1191,34 @@ mod tests {
         assert!(back.queue_paused);
         assert_eq!(back.split, 4);
         assert_eq!(back.max_connection_per_server, 8);
+        assert_eq!(back.max_retries, 4);
+    }
+
+    #[test]
+    fn migrate_v4_to_v5_adds_retry_count() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE jobs DROP COLUMN retry_count;
+             PRAGMA user_version = 4;
+             COMMIT;",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO jobs (id, kind, source, status, position, created_at, updated_at) \
+             VALUES ('old4','uri','[\"http://x\"]','failed',1,1,1)",
+            [],
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+        let v: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 5);
+        let job = get_job(&conn, "old4").unwrap().unwrap();
+        assert_eq!(job.retry_count, 0);
     }
 
     #[test]

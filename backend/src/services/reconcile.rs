@@ -1,8 +1,10 @@
 use crate::aria2::gateway::{DlStatus, STATUS_KEYS};
 use crate::db;
 use crate::errors::lock_db;
-use crate::models::{Job, Status};
-use crate::services::jobs::{apply_dl_progress, apply_settings_to_aria2};
+use crate::models::{Job, Settings, Status};
+use crate::services::jobs::{
+    FailureTransition, apply_dl_progress, apply_settings_to_aria2, fail_with_retry,
+};
 use crate::state::AppState;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -14,6 +16,7 @@ pub fn plan_reconcile(
     active: &[DlStatus],
     waiting: &[DlStatus],
     stopped: &[DlStatus],
+    settings: &Settings,
     now: i64,
 ) -> Vec<Job> {
     let mut active_map: HashMap<&str, &DlStatus> = HashMap::new();
@@ -116,36 +119,44 @@ pub fn plan_reconcile(
         } else if let Some(d) = stopped_map.get(gid.as_str()) {
             let st = d.status_str();
             apply_dl_progress(&mut j, d, now);
-            let next_status = match st {
-                "complete" => Status::Completed,
-                "error" => Status::Failed,
-                "removed" => Status::Canceled,
-                _ => Status::Failed,
-            };
-            j.status = next_status;
-            j.aria2_status = Some(st.to_string());
             j.aria2_gid = None;
+            j.manual_start = false;
             j.paused_by_rule = false;
-            if next_status == Status::Completed {
-                let total = d.total_length();
-                if total > 0 {
-                    j.total_length = total;
-                    j.completed_length = total;
-                } else {
-                    j.completed_length = j.total_length.max(j.completed_length);
+            match st {
+                "complete" => {
+                    j.status = Status::Completed;
+                    j.aria2_status = Some(st.to_string());
+                    let total = d.total_length();
+                    if total > 0 {
+                        j.total_length = total;
+                        j.completed_length = total;
+                    } else {
+                        j.completed_length = j.total_length.max(j.completed_length);
+                    }
+                    j.error_code = None;
+                    j.error_message = None;
+                    j.finished_at = Some(j.finished_at.unwrap_or(now));
                 }
-                j.error_code = None;
-                j.error_message = None;
-            } else if next_status == Status::Failed {
-                j.error_code = d.error_code_i64();
-                j.error_message = Some(
-                    d.error_message
+                "removed" => {
+                    j.status = Status::Canceled;
+                    j.aria2_status = Some(st.to_string());
+                    j.finished_at = Some(j.finished_at.unwrap_or(now));
+                }
+                _ => {
+                    // aria2 reports an error (or an unexpected terminal state):
+                    // route through Failed and apply the automatic retry policy.
+                    let code = d.error_code_i64();
+                    let message = d
+                        .error_message
                         .clone()
                         .filter(|m| !m.is_empty())
-                        .unwrap_or_else(|| "download failed".into()),
-                );
+                        .unwrap_or_else(|| "download failed".into());
+                    match fail_with_retry(&mut j, code, Some(message), Some(st), settings, now) {
+                        Ok(FailureTransition::Retried) | Ok(FailureTransition::Failed) => {}
+                        Err(_) => continue,
+                    }
+                }
             }
-            j.finished_at = Some(j.finished_at.unwrap_or(now));
             j.updated_at = now;
             changed = true;
         } else {
@@ -177,6 +188,7 @@ fn jobs_equal(a: &Job, b: &Job) -> bool {
         && a.name == b.name
         && a.seeder == b.seeder
         && a.paused_by_rule == b.paused_by_rule
+        && a.retry_count == b.retry_count
         && a.error_code == b.error_code
         && a.error_message == b.error_message
         && a.finished_at == b.finished_at
@@ -223,8 +235,19 @@ pub async fn reconcile_on_boot(state: &Arc<AppState>) {
             return;
         };
         let jobs = db::list_jobs(&db, None).unwrap_or_default();
-        let updates = plan_reconcile(&jobs, &active, &waiting, &stopped, now);
-        for j in &updates {
+        let settings = db::get_settings(&db).unwrap_or_default();
+        let mut updates = plan_reconcile(&jobs, &active, &waiting, &stopped, &settings, now);
+        for j in &mut updates {
+            let auto_retried = jobs
+                .iter()
+                .find(|o| o.id == j.id)
+                .is_some_and(|o| o.retry_count != j.retry_count);
+            if auto_retried
+                && j.status == Status::Queued
+                && let Ok(pos) = db::next_position_append(&db, &j.queue_id)
+            {
+                j.position = pos;
+            }
             if let Err(e) = db::update_job(&db, j) {
                 tracing::warn!("reconcile update failed for {}: {e}", j.id);
             }
@@ -273,7 +296,7 @@ mod tests {
             "gid":"g1","status":"active","totalLength":"100","completedLength":"40",
             "downloadSpeed":"10","files":[{"path":"/downloads/a.bin"}]
         }))];
-        let out = plan_reconcile(&[job], &active, &[], &[], 50);
+        let out = plan_reconcile(&[job], &active, &[], &[], &Settings::default(), 50);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].status, Status::Downloading);
         assert_eq!(out[0].completed_length, 40);
@@ -286,7 +309,7 @@ mod tests {
         let waiting = base_job(Status::Paused, Some("g2"));
         let a = vec![dl(json!({"gid":"g1","status":"paused"}))];
         let w = vec![dl(json!({"gid":"g2","status":"waiting"}))];
-        let out = plan_reconcile(&[paused, waiting], &a, &w, &[], 50);
+        let out = plan_reconcile(&[paused, waiting], &a, &w, &[], &Settings::default(), 50);
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].status, Status::Paused);
         assert_eq!(out[1].status, Status::Downloading);
@@ -300,7 +323,7 @@ mod tests {
             dl(json!({"gid":"g1","status":"complete","totalLength":"100","completedLength":"100"})),
             dl(json!({"gid":"g2","status":"error","errorCode":"3","errorMessage":"not found"})),
         ];
-        let out = plan_reconcile(&[done, err], &[], &[], &stopped, 99);
+        let out = plan_reconcile(&[done, err], &[], &[], &stopped, &Settings::default(), 99);
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].status, Status::Completed);
         assert_eq!(out[0].completed_length, 100);
@@ -316,7 +339,7 @@ mod tests {
         let dl_job = base_job(Status::Downloading, Some("gone"));
         let mut q = base_job(Status::Queued, Some("gone2"));
         q.status = Status::Queued;
-        let out = plan_reconcile(&[dl_job, q], &[], &[], &[], 10);
+        let out = plan_reconcile(&[dl_job, q], &[], &[], &[], &Settings::default(), 10);
         assert_eq!(out.len(), 2);
         for j in &out {
             assert_eq!(j.status, Status::Queued);
@@ -330,7 +353,7 @@ mod tests {
         let active = vec![dl(
             json!({"gid":"meta","status":"active","followedBy":["not-visible-yet"],"files":[{"path":"/downloads/[METADATA]x"}]}),
         )];
-        let out = plan_reconcile(&[job], &active, &[], &[], 5);
+        let out = plan_reconcile(&[job], &active, &[], &[], &Settings::default(), 5);
         assert!(
             out.is_empty(),
             "pending followedBy must not touch the job: {out:?}"
@@ -346,7 +369,7 @@ mod tests {
                 json!({"gid":"real","status":"complete","totalLength":"500","completedLength":"500","bittorrent":{"info":{"name":"My Torrent"}}}),
             ),
         ];
-        let out = plan_reconcile(&[job], &[], &[], &stopped, 5);
+        let out = plan_reconcile(&[job], &[], &[], &stopped, &Settings::default(), 5);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].status, Status::Completed);
         assert_eq!(out[0].name.as_deref(), Some("My Torrent"));
@@ -364,17 +387,38 @@ mod tests {
                 json!({"gid":"real","status":"active","totalLength":"500","completedLength":"10","bittorrent":{"info":{"name":"My Torrent"}}}),
             ),
         ];
-        let out = plan_reconcile(&[job], &active, &[], &[], 5);
+        let out = plan_reconcile(&[job], &active, &[], &[], &Settings::default(), 5);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].aria2_gid.as_deref(), Some("real"));
         assert_eq!(out[0].name.as_deref(), Some("My Torrent"));
     }
 
     #[test]
+    fn stopped_error_auto_retries_when_budget_allows() {
+        let job = base_job(Status::Downloading, Some("g1"));
+        let stopped = vec![dl(
+            json!({"gid":"g1","status":"error","errorCode":"3","errorMessage":"not found"}),
+        )];
+        let settings = Settings {
+            max_retries: 2,
+            ..Default::default()
+        };
+        let out = plan_reconcile(&[job], &[], &[], &stopped, &settings, 99);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].status, Status::Queued);
+        assert_eq!(out[0].retry_count, 1);
+        assert_eq!(out[0].aria2_gid, None);
+        assert_eq!(out[0].aria2_status, None);
+        assert_eq!(out[0].error_code, None);
+        assert_eq!(out[0].error_message, None);
+        assert_eq!(out[0].finished_at, None);
+    }
+
+    #[test]
     fn non_active_jobs_are_untouched() {
         let c = base_job(Status::Completed, Some("x"));
         let s = base_job(Status::Scheduled, None);
-        let out = plan_reconcile(&[c, s], &[], &[], &[], 1);
+        let out = plan_reconcile(&[c, s], &[], &[], &[], &Settings::default(), 1);
         assert!(out.is_empty());
     }
 }

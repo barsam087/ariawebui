@@ -10,6 +10,7 @@ interface SettingsForm {
   seedTime: string;
   split: string;
   maxConnectionPerServer: string;
+  maxRetries: string;
 }
 
 function toForm(s: {
@@ -19,6 +20,7 @@ function toForm(s: {
   seedTime: number;
   split: number;
   maxConnectionPerServer: number;
+  maxRetries: number;
 }): SettingsForm {
   return {
     maxConcurrent: String(s.maxConcurrent),
@@ -27,6 +29,7 @@ function toForm(s: {
     seedTime: String(s.seedTime),
     split: String(s.split),
     maxConnectionPerServer: String(s.maxConnectionPerServer),
+    maxRetries: String(s.maxRetries),
   };
 }
 
@@ -94,6 +97,7 @@ export function SettingsTab() {
       seedTime: number;
       split: number;
       maxConnectionPerServer: number;
+      maxRetries: number;
     };
     try {
       const maxConcurrent = parseWhole(
@@ -116,6 +120,10 @@ export function SettingsTab() {
       if (maxConnectionPerServer > 16) {
         throw new Error('Max connections per server must be between 1 and 16.');
       }
+      const maxRetries = parseWhole(form.maxRetries || '0', 'Max retries', 0);
+      if (maxRetries > 100) {
+        throw new Error('Max retries must be between 0 and 100.');
+      }
       payload = {
         maxConcurrent,
         maxOverallDownloadLimit: parseWhole(
@@ -131,6 +139,7 @@ export function SettingsTab() {
         seedTime: parseWhole(form.seedTime || '0', 'Seed time', 0),
         split,
         maxConnectionPerServer,
+        maxRetries,
       };
     } catch (err) {
       push(err instanceof Error ? err.message : 'Invalid settings.', 'error');
@@ -383,6 +392,34 @@ export function SettingsTab() {
               disabled={saving}
             />
             <p className="mt-1 text-xs text-muted">minutes · 0 = no seeding</p>
+          </div>
+        </div>
+
+        <div className="grid gap-x-8 gap-y-2 py-4 md:grid-cols-[minmax(0,1fr)_15rem] md:items-start">
+          <div>
+            <label className="mb-0.5 block text-sm font-semibold text-ink" htmlFor="set-max-retries">
+              Max retries
+            </label>
+            <p className="text-[13px] leading-5 text-muted">
+              Automatic retries for failed or stalled downloads. A download is treated as
+              stalled after 60 seconds active with zero download speed. Each retry re-submits
+              the job at the end of its queue; manual Retry resets the counter.
+            </p>
+          </div>
+          <div>
+            <input
+              id="set-max-retries"
+              type="number"
+              min={0}
+              max={100}
+              step={1}
+              inputMode="numeric"
+              className="field font-mono"
+              value={form.maxRetries}
+              onChange={(e) => setField('maxRetries', e.target.value)}
+              disabled={saving}
+            />
+            <p className="mt-1 text-xs text-muted">0 = no automatic retries</p>
           </div>
         </div>
       </div>

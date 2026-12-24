@@ -76,7 +76,8 @@ Runtime settings (**Settings** dialog in the sidebar, or `GET/PUT /api/settings`
 | Max overall upload limit | `0` | Bytes/sec, `0` = unlimited. |
 | Seed time | `0` | Minutes. `0` means stop seeding once a torrent finishes. |
 | Connections per download | `5` | 1–16. aria2 `split`: how many connections one file may use. Set both this and max connections per server above 1 for multi-connection downloads. |
-| Max connections per server | `5` | 1–16. aria2 `max-connection-per-server`: how many connections may be opened to one server. `1` forces one connection per server; queued jobs pick up changes when they start. |
+| Max connections per server | `5` | 1-16. aria2 `max-connection-per-server`: how many connections may be opened to one server. `1` forces one connection per server; queued jobs pick up changes when they start. |
+| Max retries | `3` | 0-100; `0` disables automatic retries. Failed downloads (aria2 errors, missing GIDs, failed submissions) are re-queued at the end of their queue up to this many times. An active download with zero speed for 60 seconds is treated as stalled, removed from aria2, and retried the same way. Manual **Retry** resets the job's retry counter. |
 | Queue paused | `false` | Global pause; running downloads finish, nothing new starts. Also toggleable from Settings; resume from the main banner. |
 
 Settings are stored in SQLite, survive restarts, and are pushed to aria2 on boot
@@ -303,11 +304,12 @@ enable-dht=true
 ## 6. Container internals (what to expect)
 
 - **Upgrading from schema v1/v2/v3:** on first boot the app automatically
-  migrates `/config/app.db` to schema v4 (v2 adds `queues` + `speed_rules`,
+  migrates `/config/app.db` to schema v5 (v2 adds `queues` + `speed_rules`,
   seeds the Default queue, moves every existing job into it; v3 adds internal
   `jobs.manual_start` and pauses all existing queues so nothing starts
   unexpectedly; v4 adds `speed_rules.stop_downloads` and internal
-  `jobs.paused_by_rule`). The migration is idempotent and safe to restart
+  `jobs.paused_by_rule`; v5 adds internal `jobs.retry_count` and seeds the
+  `maxRetries` setting to `3`). The migration is idempotent and safe to restart
   after. Back up `./config` before upgrading — downgrading to an older image is
   not supported once migrated.
 - PID 1 is `tini`, which forwards signals and reaps zombies; the app is a child.
@@ -407,7 +409,7 @@ curl -H 'Content-Type: application/json' -d '{}' \
 | UI loads but "aria2 offline" | Another process on the host/network namespace is using `ARIA2_RPC_PORT` (default 6800) inside the container (rare); check logs for `aria2c exited unexpectedly`. The supervisor retries with backoff. |
 | A scheduled job did not start at the exact second | It becomes `queued` on time, but automatic starts require an open queue (started and inside any schedule window), free queue/global slots, and the global queue not paused. New queues start stopped: press **Start queue**, or press **Start** on that individual job to run it anyway. |
 | Torrent shows no peers | Outbound peer traffic works without extra config; uncomment the BT port lines in `docker-compose.yml` for inbound peers and set `listen-port`/`dht-listen-port` in `/config/aria2.conf`. |
-| Failed download | Expand the row for aria2's `errorCode` and `errorMessage`; fix the source (e.g. 404/dead URL) and press **Start** (Retry). |
+| Failed or stalled download | Automatic retries re-queue it up to **Settings -> Max retries** times (default 3). If it still fails, expand the row for aria2's `errorCode` and `errorMessage`; fix the source (e.g. 404/dead URL) and press **Start** (Retry), which resets the retry counter. Set Max retries to `0` to disable automatic retries. |
 | Need to start over | `docker compose down`, delete `./config` (and optionally `./downloads`), `docker compose up -d`. |
 
 ---
@@ -427,6 +429,16 @@ curl -H 'Content-Type: application/json' -d '{}' \
   continue to completion. Stopping a queue behaves the same way. Individual
   jobs can still be started with their own play button (unless the global queue
   pause is on), and the per-job Pause action stops one running download.
+- **Failed and stalled downloads**: when a download fails (aria2 error, GID
+  disappears, submission fails, or reconcile reports an error) and the job has
+  used fewer than **Max retries** (Settings, default 3, `0` disables), it is
+  automatically re-queued at the end of its queue with a fresh submission; the
+  dispatcher starts it under normal queue/window/cap rules. An active
+  non-seeding download whose speed stays `0` for 60 seconds is force-removed
+  from aria2 (including its download result) and handled by the same retry
+  policy with message `download stalled`. Once the retry budget is exhausted
+  the job stays `failed` with the last error. Manual **Retry** resets the
+  counter and requeues immediately.
 - **Bandwidth rules are aria2 global limits, except stop windows**: speed-limit
   rules apply to the aria2 process as a whole (like Settings limits), not per
   queue. Per-job `maxDownloadLimit` still applies on top and aria2 uses the

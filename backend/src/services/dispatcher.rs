@@ -2,7 +2,9 @@ use crate::aria2::rpc::RpcError;
 use crate::db;
 use crate::errors::lock_db;
 use crate::models::{Job, Kind, Status};
-use crate::services::jobs::{job_to_aria2_options, now_epoch, read_upload_base64};
+use crate::services::jobs::{
+    FailureTransition, fail_with_retry, job_to_aria2_options, now_epoch, read_upload_base64,
+};
 use crate::services::queues::{queue_next_change_at, queue_open};
 use crate::state::AppState;
 use std::sync::Arc;
@@ -267,22 +269,23 @@ fn fail_job(
     let Ok(Some(mut j)) = db::get_job(&db, id) else {
         return None;
     };
-    if j.status != Status::Queued && j.status != Status::Paused {
+    let Ok(settings) = db::get_settings(&db) else {
         return None;
-    }
+    };
     if let Some(g) = clear_gid
         && j.aria2_gid.as_deref() == Some(g)
     {
         j.aria2_gid = None;
     }
-    j.status = Status::Failed;
-    j.aria2_status = None;
-    j.manual_start = false;
-    j.paused_by_rule = false;
-    j.error_code = code;
-    j.error_message = Some(message);
-    j.finished_at = Some(now);
-    j.updated_at = now;
+    match fail_with_retry(&mut j, code, Some(message), None, &settings, now) {
+        Ok(FailureTransition::Retried) => {
+            if let Ok(pos) = db::next_position_append(&db, &j.queue_id) {
+                j.position = pos;
+            }
+        }
+        Ok(FailureTransition::Failed) => {}
+        Err(_) => return None,
+    }
     if db::update_job(&db, &j).is_err() {
         return None;
     }

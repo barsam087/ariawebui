@@ -582,6 +582,23 @@ curl -N localhost:8080/api/events        # watch snapshot/jobs/stats frames
 
 ---
 
+### Phase 15 - Automatic retry for failed/stalled downloads (schema v5)
+
+**Branch:** `feat/auto-retry-failed-stalled`
+
+**Goal:** failed and stalled downloads are automatically re-queued up to a configurable **Max retries** setting (default 3, 0 disables), with a persisted per-job retry counter.
+
+- [x] Migration v5 (`PRAGMA user_version = 5`): `jobs.retry_count INTEGER NOT NULL DEFAULT 0`; settings key `maxRetries` seeded to 3 on fresh DBs and defaulted to 3 when missing. Idempotent; `db.rs` test covers v4→v5.
+- [x] `services/jobs.rs::fail_with_retry`: single Failed/auto-retry helper routed through `next_status`; increments `retry_count`, clears GID/error/timestamps/progress/`manual_start`/`paused_by_rule`, sets `queued` while budget allows; callers append to queue. Wired into poller error/missing/stalled, dispatcher `fail_job`, and `reconcile` stopped-error paths. Manual retry resets `retry_count = 0`.
+- [x] Stall detection: poller tracks active non-seeder downloads reporting zero speed (`AppState.stall_since`), and after `Config.stall_timeout_secs` (60 s) force-removes the GID + download result before auto-retry/failure.
+- [x] Settings API validates `maxRetries` 0-100; frontend Settings General adds the Max retries field.
+- [x] Tests: helper unit test, reconcile auto-retry unit test, API auto-retry budget/exhaustion/manual reset, stalled force-remove + retry, validation bounds; existing Failed-status tests set `maxRetries: 0`.
+- [x] Docs updated: `README.md` schema v5/state machine/settings mapping, `USAGE.md` settings table/migration/notes/troubleshooting, `PLAN.md`, `AGENTS.md`.
+
+**Gate 15:** migration v4→v5 preserves jobs; failed downloads auto-retry up to `maxRetries` then stay failed with the last error; stalled downloads are removed from aria2 and retried; manual retry resets the counter; all backend/frontend gates and Docker smoke pass.
+
+---
+
 ## 3. Trap list (check before every commit)
 
 1. **Lock across await** â€” the #1 source of deadlocks and 1 s stalls. Search for `.lock()` and check the next 10 lines.
@@ -605,6 +622,7 @@ curl -N localhost:8080/api/events        # watch snapshot/jobs/stats frames
 19. **Manual job starts** — `manual_start` lets one queued job start in a paused/closed queue; global `queuePaused` still wins and per-queue/global caps still apply. Consume the flag when dispatch submits/unpauses the job so a later queue pause doesn't auto-start it again.
 20. **Stopped by default** — queues are created paused and migration v3 pauses existing queues. Integration tests/fixtures must resume a queue explicitly before expecting automatic dispatch.
 21. **Magnet GID handoff** — never overwrite the tracked metadata GID with a `followedBy` target that is not visible yet; aria2's metadata entry remains the stable handle. Check both active/waiting and stopped metadata entries when resolving `followedBy`, and don't mark such a job complete/failed/requeued from the metadata entry alone.
+22. **Automatic retry & stalls** — every `Failed` transition goes through `fail_with_retry` (`services/jobs.rs`), which re-queues while `retry_count < settings.maxRetries` and appends to the job's queue; manual retry resets `retry_count`. Stalled active non-seeder downloads (zero `downloadSpeed` for `Config.stall_timeout_secs`, default 60 s) are force-removed with their download result before the same failure path. Tests that assert a terminal `Failed` must set `maxRetries: 0`.
 
 ---
 
@@ -625,3 +643,4 @@ curl -N localhost:8080/api/events        # watch snapshot/jobs/stats frames
 13. `phase 12: docs, v1-to-v2 migration verification, final budgets`
 14. `phase 13: per-job queue override, reordering, stopped-by-default queues, magnet fixes`
 15. `phase 14: stop-downloads bandwidth rules (schema v4)`
+16. `phase 15: automatic retry for failed/stalled downloads (schema v5)`
