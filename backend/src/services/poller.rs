@@ -16,8 +16,7 @@ enum Resolved {
 }
 
 async fn resolve(state: &AppState, gid: &str, active: &HashMap<String, DlStatus>) -> Resolved {
-    let follow =
-        |from: &DlStatus| -> Option<String> { from.followed_by.clone().filter(|s| !s.is_empty()) };
+    let follow = |from: &DlStatus| -> Option<String> { from.followed_by_gid().map(str::to_string) };
     if let Some(d) = active.get(gid) {
         if let Some(fb) = follow(d) {
             if let Some(d2) = active.get(&fb) {
@@ -29,6 +28,14 @@ async fn resolve(state: &AppState, gid: &str, active: &HashMap<String, DlStatus>
                 Err(e) => Resolved::Transient(e.to_string()),
             };
         }
+        return Resolved::Dl(Box::new(d.clone()));
+    }
+    // The metadata entry may already be gone from tellActive/tellStatus while
+    // the generated torrent is active and points back via following/belongsTo.
+    if let Some(d) = active
+        .values()
+        .find(|d| d.following_gid() == Some(gid) || d.belongs_to.as_deref() == Some(gid))
+    {
         return Resolved::Dl(Box::new(d.clone()));
     }
     match state.aria2.tell_status(gid, STATUS_KEYS).await {

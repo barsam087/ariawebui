@@ -45,9 +45,9 @@ pub fn plan_reconcile(
         // Resolve followedBy chains (metadata -> real torrent), at most 2 hops.
         let mut gid = start_gid.to_string();
         if !active_map.contains_key(gid.as_str())
-            && let Some((child_gid, _)) = active_map
-                .iter()
-                .find(|(_, d)| d.belongs_to.as_deref() == Some(start_gid))
+            && let Some((child_gid, _)) = active_map.iter().find(|(_, d)| {
+                d.following_gid() == Some(start_gid) || d.belongs_to.as_deref() == Some(start_gid)
+            })
         {
             gid = child_gid.to_string();
         }
@@ -56,7 +56,7 @@ pub fn plan_reconcile(
             let Some(d) = active_map.get(gid.as_str()) else {
                 break;
             };
-            match d.followed_by.as_deref().filter(|s| !s.is_empty()) {
+            match d.followed_by_gid() {
                 Some(fb) if fb != gid => {
                     if active_map.contains_key(fb) {
                         gid = fb.to_string();
@@ -325,7 +325,7 @@ mod tests {
     fn followed_by_pending_keeps_metadata_gid_and_does_not_requeue() {
         let job = base_job(Status::Downloading, Some("meta"));
         let active = vec![dl(
-            json!({"gid":"meta","status":"active","followedBy":"not-visible-yet","files":[{"path":"/downloads/[METADATA]x"}]}),
+            json!({"gid":"meta","status":"active","followedBy":["not-visible-yet"],"files":[{"path":"/downloads/[METADATA]x"}]}),
         )];
         let out = plan_reconcile(&[job], &active, &[], &[], 5);
         assert!(
@@ -338,7 +338,7 @@ mod tests {
     fn stopped_metadata_followed_by_resolves_to_target() {
         let job = base_job(Status::Downloading, Some("meta"));
         let stopped = vec![
-            dl(json!({"gid":"meta","status":"complete","followedBy":"real"})),
+            dl(json!({"gid":"meta","status":"complete","followedBy":["real"]})),
             dl(
                 json!({"gid":"real","status":"complete","totalLength":"500","completedLength":"500","bittorrent":{"info":{"name":"My Torrent"}}}),
             ),
@@ -355,7 +355,7 @@ mod tests {
         let job = base_job(Status::Downloading, Some("meta"));
         let active = vec![
             dl(
-                json!({"gid":"meta","status":"active","followedBy":"real","files":[{"path":"/downloads/[METADATA]x"}]}),
+                json!({"gid":"meta","status":"active","followedBy":["real"],"files":[{"path":"/downloads/[METADATA]x"}]}),
             ),
             dl(
                 json!({"gid":"real","status":"active","totalLength":"500","completedLength":"10","bittorrent":{"info":{"name":"My Torrent"}}}),

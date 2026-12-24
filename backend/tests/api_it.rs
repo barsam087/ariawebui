@@ -2217,6 +2217,8 @@ async fn magnet_accepts_uppercase_and_survives_followed_by_handoff() {
     assert_eq!(moved.status, Status::Downloading);
     assert_eq!(moved.total_length, 1000);
     assert_eq!(moved.completed_length, 250);
+    assert_eq!(moved.download_speed, Some(50));
+    assert_eq!(moved.connections, Some(2));
     assert_eq!(
         env.db_job(&job.id).await.aria2_gid.as_deref(),
         Some("followed-torrent")
@@ -2249,7 +2251,7 @@ async fn magnet_accepts_uppercase_and_survives_followed_by_handoff() {
         let mut st = env.fake.inner.lock().unwrap();
         let mut meta = st.active.remove(&meta_gid2).expect("metadata active");
         meta.status = Some("complete".into());
-        meta.followed_by = Some("torrent-two".into());
+        meta.followed_by = vec!["torrent-two".into()];
         st.stopped.push(meta);
         st.active.insert(
             "torrent-two".into(),
