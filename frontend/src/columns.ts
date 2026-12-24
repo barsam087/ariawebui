@@ -22,8 +22,8 @@ export const COLUMNS: ColumnDef[] = [
   { id: 'name', label: 'Filename' },
   { id: 'progress', label: 'Progress', width: 134 },
   { id: 'source', label: 'Source' },
-  { id: 'download', label: 'Download speed', width: 112 },
-  { id: 'upload', label: 'Upload speed', width: 102 },
+  { id: 'download', label: 'Download', width: 112 },
+  { id: 'upload', label: 'Upload', width: 102 },
   { id: 'queue', label: 'Queue', width: 96 },
   { id: 'actions', label: 'Actions', width: 136 },
 ];
