@@ -25,6 +25,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     let api = Router::new()
         .route("/health", get(system::health))
         .route("/overview", get(system::overview))
+        .route("/aria2/restart", post(system::restart_aria2))
         .route("/jobs", get(jobs::list).post(jobs::create))
         .route("/jobs/{id}", patch(jobs::patch).delete(jobs::delete))
         .route("/jobs/{id}/pause", post(jobs::pause))

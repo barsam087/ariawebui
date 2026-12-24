@@ -409,6 +409,7 @@ tests/               — integration tests (real aria2c when available)
 | PUT | `/api/speed-rules/order` | `{ids:[…]}` permutation of all rule ids → evaluation order |
 | GET | `/api/speed-rules/active` | `{downloadLimit, uploadLimit, ruleId}` currently effective |
 | GET/PUT | `/api/settings` | read/write settings; live-apply via `changeGlobalOption`; overall limits are the fallback for speed rules |
+| POST | `/api/aria2/restart` | gracefully stop and respawn the supervised `aria2c` child; jobs reconcile and saved settings/speed rules re-apply |
 | GET | `/api/events` | SSE stream: `event: snapshot` (`{jobs, overview, queues}` full), then `jobs`, `stats`, `queues`, `resync` |
 | POST | `/api/auth/login` \| `logout` | session cookie when `APP_PASSWORD` set |
 
@@ -440,7 +441,7 @@ SPA: a dark download console with a left sidebar and one main downloads table. K
   - Column order is user-changeable: drag table headers, or use the left/right buttons in the **Columns** popover. Order is stored in the `awui_columns` cookie for that browser.
   - The expandable details row under each job preserves the advanced controls: full source links, folder, done/total, ETA, connections, errors, scheduled countdown + inline schedule/timezone/repeat edit, queued reorder ↑/↓ within the selected queue, move to another queue.
 - **Add download dialog:** paste URLs/magnets one per line or upload `.torrent`/`.metalink`; queue (pre-selected to the active queue), folder, speed limit, start time + repeat.
-- **Settings dialog:** **General** (the settings table above; save applies live; clarifies overall limits are the speed-rule fallback) and **Bandwidth rules** (time-of-day speed rules: create/edit/reorder/delete, enable toggles, active rule + effective limits, fallback hint).
+- **Settings dialog:** **General** (the settings table above; save applies live; clarifies overall limits are the speed-rule fallback; includes a confirmed **Restart aria2** action that gracefully respawns the child process) and **Bandwidth rules** (time-of-day speed rules: create/edit/reorder/delete, enable toggles, active rule + effective limits, fallback hint).
 - **Queue management dialog:** create/rename/reorder queues (new queues are created stopped), per-queue cap, start/stop, window editor (times, day checkboxes, IANA timezone), delete with required "move jobs to" selector when non-empty. `openNow`/`nextChangeAt` are refreshed with one `setTimeout` per queue, never an interval.
 - **State:** fetch initial `/api/jobs` + `/api/overview` + `/api/queues`; subscribe to `EventSource('/api/events')` (`snapshot` sets jobs/overview/queues, `jobs` merges, `queues` replaces the queue list, `stats` updates overview, `resync`/reconnect refetches snapshot). On `401` show login screen. No polling timer.
 - **Formats:** bytes → human units, speed → `/s`, durations, local timezone for schedules with an explicit hint ("starts 21 Dec, 14:00 local"). Send `timezone` on schedule create/edit.

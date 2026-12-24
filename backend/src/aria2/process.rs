@@ -161,38 +161,59 @@ fn log_tail(config: &Config) -> String {
 }
 
 /// Supervises the aria2c child, restarting it with exponential backoff (1s..30s)
-/// and reconciling the DB after every successful restart.
+/// and reconciling the DB after every successful restart. A manual restart
+/// request stops the current child gracefully and respawns it immediately.
 pub async fn supervise(state: Arc<AppState>, initial_child: Child) {
     let mut backoff = Duration::from_secs(1);
     let mut child: Option<Child> = Some(initial_child);
     loop {
-        if let Some(c) = child.as_mut() {
+        let mut manual_restart = false;
+        if let Some(mut c) = child.take() {
             let status = tokio::select! {
                 _ = state.shutdown.cancelled() => {
-                    graceful_stop(&state, c).await;
+                    graceful_stop(&state, &mut c).await;
                     break;
                 }
-                res = c.wait() => res,
+                _ = state.aria2_restart.notified() => {
+                    tracing::info!("aria2c restart requested; stopping current process");
+                    graceful_stop(&state, &mut c).await;
+                    manual_restart = true;
+                    None
+                }
+                res = c.wait() => Some(res),
             };
-            if state
-                .shutting_down
-                .load(std::sync::atomic::Ordering::SeqCst)
-            {
+            if manual_restart {
+                backoff = Duration::from_secs(1);
+            } else if let Some(status) = status {
+                if state
+                    .shutting_down
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    break;
+                }
+                match status {
+                    Ok(st) => tracing::warn!("aria2c exited unexpectedly: {st}"),
+                    Err(e) => tracing::warn!("aria2c wait failed: {e}"),
+                }
+                state.set_aria2_connected(false);
+            } else {
                 break;
             }
-            match status {
-                Ok(st) => tracing::warn!("aria2c exited unexpectedly: {st}"),
-                Err(e) => tracing::warn!("aria2c wait failed: {e}"),
-            }
-            state.set_aria2_connected(false);
-            child = None;
         }
 
-        tokio::select! {
-            _ = tokio::time::sleep(backoff) => {}
-            _ = state.shutdown.cancelled() => break,
+        if !manual_restart {
+            let retry_now = tokio::select! {
+                _ = tokio::time::sleep(backoff) => false,
+                _ = state.shutdown.cancelled() => break,
+                _ = state.aria2_restart.notified() => true,
+            };
+            if retry_now {
+                tracing::info!("aria2c restart requested; retrying now");
+                backoff = Duration::from_secs(1);
+            } else {
+                backoff = (backoff * 2).min(Duration::from_secs(30));
+            }
         }
-        backoff = (backoff * 2).min(Duration::from_secs(30));
 
         let secret = match bootstrap_secret(&state.config) {
             Ok(s) => s,

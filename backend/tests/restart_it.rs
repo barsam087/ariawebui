@@ -595,3 +595,119 @@ async fn restart_reconciles_queued_scheduled_paused_and_partial_jobs() {
 
     app.kill_tree();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manual_restart_endpoint_respawns_aria2_and_reapplies_settings() {
+    if !aria2c_available() {
+        eprintln!(
+            "skipping manual_restart_endpoint_respawns_aria2_and_reapplies_settings: aria2c not on PATH"
+        );
+        return;
+    }
+    let bin = env!("CARGO_BIN_EXE_ariawebui");
+    let tmp = TempDir::new().expect("tempdir");
+    let config_dir: PathBuf = tmp.path().join("config");
+    let download_dir: PathBuf = tmp.path().join("downloads");
+    let static_dir: PathBuf = tmp.path().join("static");
+    let log_path = tmp.path().join("app.log");
+    std::fs::create_dir_all(&config_dir).expect("config dir");
+    std::fs::create_dir_all(&download_dir).expect("download dir");
+
+    let server = FileServer::start(SlowSpec {
+        chunks: SLOW_CHUNKS,
+        delay_ms: SLOW_DELAY_MS,
+    })
+    .await;
+    let app_port = free_port();
+    let rpc_port = free_port();
+    let mut app = AppProc::spawn(
+        bin,
+        app_port,
+        rpc_port,
+        &config_dir,
+        &download_dir,
+        &static_dir,
+        &log_path,
+    );
+    app.wait_healthy(Duration::from_secs(20)).await;
+
+    let resp = app
+        .client
+        .post(format!("{}/api/queues/default/resume", app.base()))
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .expect("resume default queue");
+    assert!(resp.status().is_success(), "resume: {}", resp.status());
+
+    let resp = app
+        .client
+        .put(format!("{}/api/settings", app.base()))
+        .header("content-type", "application/json")
+        .json(&json!({ "maxOverallDownloadLimit": 52428800, "seedTime": 5 }))
+        .send()
+        .await
+        .expect("PUT /api/settings");
+    assert!(
+        resp.status().is_success(),
+        "PUT settings: {}",
+        resp.status()
+    );
+    assert_settings_applied(&config_dir, rpc_port).await;
+
+    let job = app.add(&server.url("/slow.bin"), "restart", None).await;
+    wait_for(
+        &app,
+        "slow.bin to be downloading before manual restart",
+        Duration::from_secs(15),
+        |m| status_of(m, &job) == "downloading" && completed_of(m, &job) > 0,
+    )
+    .await;
+
+    let resp = app
+        .client
+        .post(format!("{}/api/aria2/restart", app.base()))
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .expect("POST /api/aria2/restart");
+    assert!(
+        resp.status().is_success(),
+        "POST /api/aria2/restart: {}",
+        resp.status()
+    );
+
+    // The app log proves the supervisor performed a manual graceful restart.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+        if log.contains("aria2c restart requested") && log.contains("aria2c restarted (version") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for aria2 manual restart in log: {log}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    app.wait_healthy(Duration::from_secs(20)).await;
+    // Settings are pushed into the fresh aria2c after reconcile.
+    assert_settings_applied(&config_dir, rpc_port).await;
+
+    let map = wait_for(
+        &app,
+        "slow.bin to finish after manual restart",
+        Duration::from_secs(30),
+        |m| {
+            m.len() == 1
+                && status_of(m, &job) == "completed"
+                && completed_of(m, &job) == (SLOW_CHUNKS * 16 * 1024) as u64
+        },
+    )
+    .await;
+    assert_eq!(map.len(), 1, "manual restart must not duplicate jobs");
+
+    app.kill_tree();
+}

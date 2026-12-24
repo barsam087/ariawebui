@@ -61,6 +61,8 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
 
 export const api = {
   overview: () => apiFetch<Overview>('/api/overview'),
+  restartAria2: () =>
+    apiFetch<{ ok: boolean }>('/api/aria2/restart', { method: 'POST', body: '{}' }),
   jobs: (status?: string) => apiFetch<Job[]>(`/api/jobs${status ? `?status=${encodeURIComponent(status)}` : ''}`),
   settings: () => apiFetch<Settings>('/api/settings'),
   updateSettings: (patch: Partial<Settings>) =>
