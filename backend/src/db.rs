@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 fn db_now() -> i64 {
     std::time::SystemTime::now()
@@ -119,6 +119,16 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
                   PRAGMA user_version = 3;
                   COMMIT;";
         conn.execute_batch(v3)?;
+        version = 3;
+    }
+    if version < 4 {
+        // v4: bandwidth rules that stop downloads, plus tracking rule-paused jobs.
+        let v4 = "BEGIN;
+                  ALTER TABLE jobs ADD COLUMN paused_by_rule INTEGER NOT NULL DEFAULT 0;
+                  ALTER TABLE speed_rules ADD COLUMN stop_downloads INTEGER NOT NULL DEFAULT 0;
+                  PRAGMA user_version = 4;
+                  COMMIT;";
+        conn.execute_batch(v4)?;
     }
     Ok(())
 }
@@ -162,7 +172,7 @@ pub fn seed_settings(conn: &Connection, max_concurrent: u32) -> rusqlite::Result
 
 const JOB_COLS: &str = "id, kind, source, source_file, name, dir, options, status, position, \
     scheduled_at, repeat_rule, timezone, aria2_gid, aria2_status, seeder, total_length, \
-    completed_length, error_code, error_message, created_at, started_at, finished_at, updated_at, queue_id, manual_start";
+    completed_length, error_code, error_message, created_at, started_at, finished_at, updated_at, queue_id, manual_start, paused_by_rule";
 
 fn row_to_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
     let id: String = row.get(0)?;
@@ -190,6 +200,7 @@ fn row_to_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
     let updated_at: i64 = row.get(22)?;
     let queue_id: String = row.get(23)?;
     let manual_start: i64 = row.get(24)?;
+    let paused_by_rule: i64 = row.get(25)?;
 
     let uris: Option<Vec<String>> = source.and_then(|s| serde_json::from_str(&s).ok());
     let options: Map<String, Value> = serde_json::from_str(&options_s).unwrap_or_default();
@@ -218,6 +229,7 @@ fn row_to_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
         aria2_status,
         seeder: seeder != 0,
         manual_start: manual_start != 0,
+        paused_by_rule: paused_by_rule != 0,
         updated_at,
         download_speed: None,
         upload_speed: None,
@@ -234,8 +246,8 @@ pub fn insert_job(conn: &Connection, job: &Job) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO jobs (id, kind, source, source_file, name, dir, options, status, position, \
          scheduled_at, repeat_rule, timezone, aria2_gid, aria2_status, seeder, total_length, \
-         completed_length, error_code, error_message, created_at, started_at, finished_at, updated_at, queue_id, manual_start) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)",
+         completed_length, error_code, error_message, created_at, started_at, finished_at, updated_at, queue_id, manual_start, paused_by_rule) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26)",
         params![
             job.id,
             job.kind.as_str(),
@@ -262,6 +274,7 @@ pub fn insert_job(conn: &Connection, job: &Job) -> rusqlite::Result<()> {
             job.updated_at,
             job.queue_id,
             job.manual_start as i64,
+            job.paused_by_rule as i64,
         ],
     )?;
     Ok(())
@@ -277,7 +290,7 @@ pub fn update_job(conn: &Connection, job: &Job) -> rusqlite::Result<()> {
          status=?8, position=?9, scheduled_at=?10, repeat_rule=?11, timezone=?12, aria2_gid=?13, \
          aria2_status=?14, seeder=?15, total_length=?16, completed_length=?17, error_code=?18, \
          error_message=?19, created_at=?20, started_at=?21, finished_at=?22, updated_at=?23, \
-         queue_id=?24, manual_start=?25 WHERE id=?1",
+         queue_id=?24, manual_start=?25, paused_by_rule=?26 WHERE id=?1",
         params![
             job.id,
             job.kind.as_str(),
@@ -304,6 +317,7 @@ pub fn update_job(conn: &Connection, job: &Job) -> rusqlite::Result<()> {
             job.updated_at,
             job.queue_id,
             job.manual_start as i64,
+            job.paused_by_rule as i64,
         ],
     )?;
     Ok(())
@@ -459,6 +473,13 @@ pub fn next_queued_manual_in_queue(
     );
     conn.query_row(&sql, params![queue_id], row_to_job)
         .optional()
+}
+
+pub fn list_jobs_paused_by_rule(conn: &Connection) -> rusqlite::Result<Vec<Job>> {
+    let sql = format!("SELECT {JOB_COLS} FROM jobs WHERE paused_by_rule = 1");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([], row_to_job)?;
+    rows.collect()
 }
 
 pub fn next_queued(conn: &Connection) -> rusqlite::Result<Option<Job>> {
@@ -814,7 +835,7 @@ pub fn reorder_queues(conn: &Connection, ids: &[String], now: i64) -> rusqlite::
 // ---------- speed rules ----------
 
 const SPEED_RULE_COLS: &str = "id, name, position, enabled, start_minute, end_minute, days, \
-    timezone, download_limit, upload_limit, created_at, updated_at";
+    timezone, download_limit, upload_limit, stop_downloads, created_at, updated_at";
 
 fn row_to_speed_rule(row: &rusqlite::Row<'_>) -> rusqlite::Result<SpeedRule> {
     let days_s: String = row.get(6)?;
@@ -829,8 +850,9 @@ fn row_to_speed_rule(row: &rusqlite::Row<'_>) -> rusqlite::Result<SpeedRule> {
         timezone: row.get(7)?,
         download_limit: row.get::<_, i64>(8)?.max(0) as u64,
         upload_limit: row.get::<_, i64>(9)?.max(0) as u64,
-        created_at: row.get(10)?,
-        updated_at: row.get(11)?,
+        stop_downloads: row.get::<_, i64>(10)? != 0,
+        created_at: row.get(11)?,
+        updated_at: row.get(12)?,
     })
 }
 
@@ -878,8 +900,8 @@ pub fn next_speed_rule_position(conn: &Connection) -> rusqlite::Result<i64> {
 pub fn insert_speed_rule(conn: &Connection, r: &SpeedRule) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO speed_rules (id, name, position, enabled, start_minute, end_minute, days, \
-         timezone, download_limit, upload_limit, created_at, updated_at) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+         timezone, download_limit, upload_limit, stop_downloads, created_at, updated_at) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
         params![
             r.id,
             r.name,
@@ -891,6 +913,7 @@ pub fn insert_speed_rule(conn: &Connection, r: &SpeedRule) -> rusqlite::Result<(
             r.timezone,
             r.download_limit as i64,
             r.upload_limit as i64,
+            r.stop_downloads as i64,
             r.created_at,
             r.updated_at,
         ],
@@ -902,7 +925,7 @@ pub fn update_speed_rule(conn: &Connection, r: &SpeedRule) -> rusqlite::Result<(
     conn.execute(
         "UPDATE speed_rules SET name=?2, position=?3, enabled=?4, start_minute=?5, \
          end_minute=?6, days=?7, timezone=?8, download_limit=?9, upload_limit=?10, \
-         created_at=?11, updated_at=?12 WHERE id=?1",
+         stop_downloads=?11, created_at=?12, updated_at=?13 WHERE id=?1",
         params![
             r.id,
             r.name,
@@ -914,6 +937,7 @@ pub fn update_speed_rule(conn: &Connection, r: &SpeedRule) -> rusqlite::Result<(
             r.timezone,
             r.download_limit as i64,
             r.upload_limit as i64,
+            r.stop_downloads as i64,
             r.created_at,
             r.updated_at,
         ],
@@ -954,7 +978,7 @@ mod tests {
         let v: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 3);
+        assert_eq!(v, 4);
         let s = get_settings(&conn).unwrap();
         assert_eq!(s.max_concurrent, 3);
         assert_eq!(s.max_overall_download_limit, 0);
@@ -985,9 +1009,21 @@ mod tests {
                schedule_days TEXT NOT NULL DEFAULT '', timezone TEXT NOT NULL DEFAULT 'UTC',
                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
              );
+             CREATE TABLE speed_rules (
+               id TEXT PRIMARY KEY, name TEXT NOT NULL, position INTEGER NOT NULL,
+               enabled INTEGER NOT NULL DEFAULT 1, start_minute INTEGER NOT NULL,
+               end_minute INTEGER NOT NULL, days TEXT NOT NULL DEFAULT '',
+               timezone TEXT NOT NULL DEFAULT 'UTC',
+               download_limit INTEGER NOT NULL DEFAULT 0,
+               upload_limit INTEGER NOT NULL DEFAULT 0,
+               created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+             );
              ALTER TABLE jobs ADD COLUMN queue_id TEXT NOT NULL DEFAULT 'default';
              INSERT INTO queues (id,name,position,paused,created_at,updated_at)
                VALUES ('default','Default',0,0,1,1),('night','Night',1,0,1,1);
+             INSERT INTO speed_rules
+               (id,name,position,enabled,start_minute,end_minute,days,timezone,download_limit,upload_limit,created_at,updated_at)
+               VALUES ('r-old','Old',0,1,0,1440,'','UTC',1000,0,1,1);
              PRAGMA user_version = 2;
              COMMIT;",
         )
@@ -997,11 +1033,36 @@ mod tests {
         let v: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 3);
+        assert_eq!(v, 4);
         let queues = list_queues(&conn).unwrap();
         assert!(queues.iter().all(|q| q.paused));
         let job = get_job(&conn, "old2").unwrap().unwrap();
         assert!(!job.manual_start);
+        assert!(!job.paused_by_rule);
+        let rule = get_speed_rule(&conn, "r-old").unwrap().unwrap();
+        assert_eq!(rule.download_limit, 1000);
+        assert!(!rule.stop_downloads);
+    }
+
+    #[test]
+    fn migrate_v3_to_v4_adds_stop_downloads_and_paused_by_rule() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        // Build a v3-shaped schema by removing the v4-only columns.
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE jobs DROP COLUMN paused_by_rule;
+             ALTER TABLE speed_rules DROP COLUMN stop_downloads;
+             PRAGMA user_version = 3;
+             COMMIT;",
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        let v: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 4);
+        assert!(list_speed_rules(&conn).unwrap().is_empty());
     }
 
     #[test]
@@ -1023,7 +1084,7 @@ mod tests {
         let v: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 3);
+        assert_eq!(v, 4);
         let q = get_queue(&conn, "default").unwrap().unwrap();
         assert_eq!(q.name, "Default");
         assert!(q.paused);
@@ -1032,6 +1093,7 @@ mod tests {
         assert_eq!(job.queue_id, "default");
         assert_eq!(job.position, 5);
         assert!(!job.manual_start);
+        assert!(!job.paused_by_rule);
         // speed_rules table exists
         assert!(list_speed_rules(&conn).unwrap().is_empty());
     }
@@ -1059,7 +1121,7 @@ mod tests {
         let v: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 3);
+        assert_eq!(v, 4);
         let job = get_job(&conn, "filejob").unwrap().unwrap();
         assert_eq!(job.queue_id, "default");
         assert_eq!(job.position, 2);
@@ -1199,11 +1261,16 @@ mod tests {
             timezone: "UTC".into(),
             download_limit: 1024,
             upload_limit: 0,
+            stop_downloads: false,
             created_at: now,
             updated_at: now,
         };
         insert_speed_rule(&conn, &rule).unwrap();
         assert_eq!(get_speed_rule(&conn, "r1").unwrap().unwrap(), rule);
+        let mut stop = rule.clone();
+        stop.stop_downloads = true;
+        update_speed_rule(&conn, &stop).unwrap();
+        assert!(get_speed_rule(&conn, "r1").unwrap().unwrap().stop_downloads);
         rule.enabled = false;
         update_speed_rule(&conn, &rule).unwrap();
         assert!(!get_speed_rule(&conn, "r1").unwrap().unwrap().enabled);

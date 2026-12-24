@@ -418,6 +418,7 @@ pub async fn pause_job(state: &AppState, id: &str) -> Result<Job, AppError> {
         j.status = Status::Paused;
         j.aria2_status = Some("paused".into());
         j.manual_start = false;
+        j.paused_by_rule = false;
         j.updated_at = now;
         db::update_job(&db, &j)?;
         j
@@ -442,6 +443,9 @@ pub async fn resume_job(state: &Arc<AppState>, id: &str) -> Result<Job, AppError
     let can_start = {
         let db = lock_db(&state.db)?;
         let s = db::get_settings(&db)?;
+        let rules = db::list_speed_rules(&db)?;
+        let stop_active =
+            crate::services::bandwidth::effective_limits(now, &rules, &s).stop_downloads;
         let global_active = db::active_count(&db)?;
         let q = db::get_queue(&db, &job.queue_id)?;
         match q {
@@ -450,7 +454,10 @@ pub async fn resume_job(state: &Arc<AppState>, id: &str) -> Result<Job, AppError
                 let queue_active = db::active_in_queue(&db, &q.id)?;
                 // Resuming a single job is an explicit manual start: it may run
                 // even while the queue itself is paused or outside its window.
-                !s.queue_paused && global_active < s.max_concurrent && queue_active < queue_cap
+                !s.queue_paused
+                    && !stop_active
+                    && global_active < s.max_concurrent
+                    && queue_active < queue_cap
             }
             None => false,
         }
@@ -464,6 +471,7 @@ pub async fn resume_job(state: &Arc<AppState>, id: &str) -> Result<Job, AppError
                     j.status = Status::Downloading;
                     j.aria2_status = Some("active".into());
                     j.manual_start = false;
+                    j.paused_by_rule = false;
                     if j.started_at.is_none() {
                         j.started_at = Some(now);
                     }
@@ -488,6 +496,7 @@ pub async fn resume_job(state: &Arc<AppState>, id: &str) -> Result<Job, AppError
                     j.status = Status::Queued;
                     j.aria2_gid = None;
                     j.aria2_status = None;
+                    j.paused_by_rule = false;
                     j.updated_at = now;
                     db::update_job(&db, &j)?;
                     j
@@ -518,6 +527,7 @@ fn queue_paused_gid(
         j.status = Status::Queued;
         j.aria2_gid = gid;
         j.manual_start = true;
+        j.paused_by_rule = false;
         j.updated_at = now;
         db::update_job(&db, &j)?;
         j
@@ -546,6 +556,7 @@ pub async fn cancel_job(state: &AppState, id: &str) -> Result<Job, AppError> {
         j.aria2_gid = None;
         j.aria2_status = None;
         j.manual_start = false;
+        j.paused_by_rule = false;
         j.finished_at = Some(now);
         j.updated_at = now;
         db::update_job(&db, &j)?;
@@ -576,6 +587,7 @@ pub fn retry_job(state: &AppState, id: &str) -> Result<Job, AppError> {
         j.completed_length = 0;
         j.seeder = false;
         j.manual_start = false;
+        j.paused_by_rule = false;
         j.scheduled_at = None;
         j.repeat = None;
         let pos = db::next_position_append(&db, &j.queue_id)?;
@@ -602,6 +614,7 @@ pub fn start_now(state: &AppState, id: &str) -> Result<Job, AppError> {
         j.scheduled_at = None;
         j.repeat = None;
         j.manual_start = true;
+        j.paused_by_rule = false;
         let pos = db::next_position_prepend(&db, &j.queue_id)?;
         j.position = pos;
         j.updated_at = now;

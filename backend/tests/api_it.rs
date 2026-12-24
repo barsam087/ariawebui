@@ -1897,6 +1897,82 @@ async fn speed_rules_apply_effective_and_survive_settings_and_respawn() {
 }
 
 #[tokio::test]
+async fn stop_downloads_rule_pauses_blocks_and_resumes() {
+    let env = TestEnv::new(None).await;
+    let j1 = env.create_uri(vec!["http://example.com/one.bin"]).await;
+    let j2 = env.create_uri(vec!["http://example.com/two.bin"]).await;
+    env.dispatch().await;
+    assert_eq!(env.job(&j1.id).await.status, Status::Downloading);
+    assert_eq!(env.job(&j2.id).await.status, Status::Downloading);
+    assert_eq!(env.fake.active_gids().len(), 2);
+
+    // Creating an always-matching stop rule immediately pauses running downloads.
+    let (st, v, _) = env
+        .req(
+            Method::POST,
+            "/api/speed-rules",
+            Some(json!({
+                "name": "Quiet hours",
+                "startMinute": 0,
+                "endMinute": 1440,
+                "days": [0, 1, 2, 3, 4, 5, 6],
+                "timezone": "UTC",
+                "downloadLimit": 0,
+                "uploadLimit": 0,
+                "stopDownloads": true
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let rule: SpeedRule = serde_json::from_value(v).unwrap();
+    assert!(rule.stop_downloads);
+    assert_eq!(env.job(&j1.id).await.status, Status::Paused);
+    assert_eq!(env.job(&j2.id).await.status, Status::Paused);
+    assert!(env.fake.active_gids().is_empty());
+    let ov = env.req(Method::GET, "/api/overview", None).await.1;
+    assert_eq!(ov["effectiveStopDownloads"], true);
+    let active: EffectiveLimits = serde_json::from_value(
+        env.req(Method::GET, "/api/speed-rules/active", None)
+            .await
+            .1,
+    )
+    .unwrap();
+    assert!(active.stop_downloads);
+    assert_eq!(active.rule_id.as_deref(), Some(rule.id.as_str()));
+
+    // Queued work is held, and an explicit resume cannot start while stopped.
+    let j3 = env.create_uri(vec!["http://example.com/three.bin"]).await;
+    env.dispatch().await;
+    assert_eq!(env.job(&j3.id).await.status, Status::Queued);
+    assert!(env.fake.active_gids().is_empty());
+    let (st, v, _) = env
+        .req(Method::POST, &format!("/api/jobs/{}/resume", j1.id), None)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(env.job(&j1.id).await.status, Status::Queued);
+    env.dispatch().await;
+    assert!(env.fake.active_gids().is_empty());
+
+    // Ending the window re-queues rule-paused jobs; dispatch resumes them.
+    let (st, v, _) = env
+        .req(
+            Method::PATCH,
+            &format!("/api/speed-rules/{}", rule.id),
+            Some(json!({"stopDownloads": false})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let rule: SpeedRule = serde_json::from_value(v).unwrap();
+    assert!(!rule.stop_downloads);
+    assert_eq!(env.job(&j2.id).await.status, Status::Queued);
+    env.dispatch().await;
+    assert_eq!(env.job(&j1.id).await.status, Status::Downloading);
+    assert_eq!(env.job(&j2.id).await.status, Status::Downloading);
+    assert_eq!(env.job(&j3.id).await.status, Status::Downloading);
+    assert_eq!(env.fake.active_gids().len(), 3);
+}
+
+#[tokio::test]
 async fn speed_rule_validation_and_non_matching_rule() {
     let env = TestEnv::new(None).await;
     let (st, v, _) = env

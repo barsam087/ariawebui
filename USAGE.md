@@ -247,6 +247,15 @@ enable-dht=true
   (`0` = unlimited). Example: `Work hours` — Mon–Fri `09:00`–`17:00`,
   `Europe/Berlin`, download `1024` KB/s, upload `128` KB/s. Another example:
   `Night` — every day `22:00`–`06:00`, download `0`, upload `0` for unlimited.
+- **Stop downloads completely**: tick **Stop all downloads completely during
+  this window** (`stopDownloads`) to pause all running downloads and block new
+  starts for the entire window. Example: `Sleep` — every day `23:00`–`07:00`,
+  `Europe/Berlin`, stop downloads enabled. Running downloads are force-paused
+  and automatically resume when the window ends (subject to queues and
+  concurrency caps); jobs you paused or canceled yourself stay that way. While
+  a stop window is active it cannot be overridden by Start now/Resume, and the
+  rule's speed limits are not applied (they only matter when the stop option is
+  off). The effective-limits banner shows **downloads stopped**.
 - When no enabled rule matches, the fallback limits from **Settings**
   (`maxOverallDownloadLimit` / `maxOverallUploadLimit`) apply. Editing the
   fallback takes effect immediately when no rule matches and is used whenever a
@@ -274,13 +283,14 @@ enable-dht=true
 
 ## 6. Container internals (what to expect)
 
-- **Upgrading from schema v1/v2:** on first boot the app automatically migrates
-  `/config/app.db` to schema v3 (adds `queues` + `speed_rules`, seeds the
-  Default queue, moves every existing job into it, adds internal
-  `jobs.manual_start`, and pauses all existing queues so nothing starts
-  unexpectedly). The migration is idempotent and safe to restart after. Back up
-  `./config` before upgrading — downgrading to an older image is not supported
-  once migrated.
+- **Upgrading from schema v1/v2/v3:** on first boot the app automatically
+  migrates `/config/app.db` to schema v4 (v2 adds `queues` + `speed_rules`,
+  seeds the Default queue, moves every existing job into it; v3 adds internal
+  `jobs.manual_start` and pauses all existing queues so nothing starts
+  unexpectedly; v4 adds `speed_rules.stop_downloads` and internal
+  `jobs.paused_by_rule`). The migration is idempotent and safe to restart
+  after. Back up `./config` before upgrading — downgrading to an older image is
+  not supported once migrated.
 - PID 1 is `tini`, which forwards signals and reaps zombies; the app is a child.
 - `ariawebui serve` starts, opens/migrates SQLite, ensures the RPC secret, spawns
   `aria2c` with fixed safe flags (RPC on loopback, `--continue=true`,
@@ -311,7 +321,7 @@ All responses are JSON unless noted. Errors use
 | `GET /api/health` | Public health: `{ok, aria2:{connected, version}}` (`200`, or `503` with `ok:false` when aria2 is unreachable); always reachable without login. |
 | `POST /api/auth/login` | `{"password":"..."}` → sets `ariawebui_session` cookie; `401` on failure (250 ms delay). |
 | `POST /api/auth/logout` | Clears the caller's session cookie and invalidates that token. |
-| `GET /api/overview` | Speeds, active/waiting/stopped counts, `queuePaused`, `aria2Connected`, `effectiveDownloadLimit`, `effectiveUploadLimit`. |
+| `GET /api/overview` | Speeds, active/waiting/stopped counts, `queuePaused`, `aria2Connected`, `effectiveDownloadLimit`, `effectiveUploadLimit`, `effectiveStopDownloads`. |
 | `GET /api/jobs[?status=...&queueId=...]` | List jobs (live fields included while downloading); optional queue filter. |
 | `POST /api/jobs` | Create URI/magnet job (`application/json`) or `.torrent`/`.metalink` upload (`multipart/form-data`). Accepts optional `queueId` (default `default`; unknown → 400). |
 | `PATCH /api/jobs/{id}` | Edit queued/scheduled job: `dir`, `options`, `scheduledAt`, `repeat`, `timezone`, `queueId` (queue changes only while scheduled/queued); explicit `null` clears where allowed. |
@@ -325,10 +335,10 @@ All responses are JSON unless noted. Errors use
 | `PUT /api/queues/{id}/order` | `{"ids":[...]}` — permutation of that queue's queued job ids. |
 | `PUT /api/queue/order` | Alias for `PUT /api/queues/default/order`. |
 | `POST /api/queue/pause\|resume` | Global queue pause toggle. |
-| `GET/POST /api/speed-rules` | List rules / create `{name, enabled?, startMinute, endMinute, days, timezone, downloadLimit?, uploadLimit?}` (`201`; duplicate name → `409`). |
+| `GET/POST /api/speed-rules` | List rules / create `{name, enabled?, startMinute, endMinute, days, timezone, downloadLimit?, uploadLimit?, stopDownloads?}` (`201`; duplicate name → `409`). |
 | `PATCH/DELETE /api/speed-rules/{id}` | Partial update / delete a bandwidth rule. |
 | `PUT /api/speed-rules/order` | `{"ids":[...]}` — permutation of all rule ids, sets evaluation order. |
-| `GET /api/speed-rules/active` | Current `{downloadLimit, uploadLimit, ruleId}`. |
+| `GET /api/speed-rules/active` | Current `{downloadLimit, uploadLimit, ruleId, stopDownloads}`. |
 | `GET /api/settings`, `PUT /api/settings` | Read / partially update runtime settings; overall limits are the fallback for bandwidth rules. |
 | `POST /api/aria2/restart` | Gracefully stop and respawn the supervised `aria2c` process; returns `{"ok":true}` immediately and reconciles jobs/settings asynchronously. |
 | `GET /api/events` | SSE stream: `snapshot` (`{jobs, overview, queues}`), `jobs`, `stats`, `queues`, `resync` events. |
@@ -405,10 +415,17 @@ curl -i -b cookies.txt -X POST -H 'Content-Type: application/json' \
   continue to completion. Stopping a queue behaves the same way. Individual
   jobs can still be started with their own play button (unless the global queue
   pause is on), and the per-job Pause action stops one running download.
-- **Bandwidth rules are aria2 global limits**: rules apply to the aria2 process
-  as a whole (like Settings limits), not per queue. Per-job `maxDownloadLimit`
-  still applies on top and aria2 uses the lower value. Rules never modify
-  per-job options, and changing limits does not restart running downloads.
+- **Bandwidth rules are aria2 global limits, except stop windows**: speed-limit
+  rules apply to the aria2 process as a whole (like Settings limits), not per
+  queue. Per-job `maxDownloadLimit` still applies on top and aria2 uses the
+  lower value. Rules never modify per-job options, and changing limits does not
+  restart running downloads. A rule with **stop downloads** enabled is enforced
+  by the app itself: running downloads are force-paused (slots freed) and new
+  starts are blocked until the window ends, at which point the app
+  automatically re-queues and resumes only the downloads it paused. Queues and
+  concurrency caps still apply on resume. If the container restarts during a
+  stop window, rule-paused jobs reconcile back to `queued` and remain held
+  until the window ends.
 - **Windows are evaluated in their own timezone**: queue windows and bandwidth
   rules store an IANA timezone and resolve times server-side with `chrono-tz`;
   DST gaps shift forward and ambiguous times pick the earlier instant. For

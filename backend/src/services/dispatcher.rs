@@ -64,12 +64,16 @@ fn select_next_job(state: &AppState) -> Option<Job> {
     if settings.queue_paused {
         return None;
     }
+    let now = now_epoch();
+    let rules = db::list_speed_rules(&db).ok()?;
+    if crate::services::bandwidth::effective_limits(now, &rules, &settings).stop_downloads {
+        return None;
+    }
     let global_active = db::active_count(&db).ok()?;
     if global_active >= settings.max_concurrent {
         return None;
     }
     let queues = db::list_queues(&db).ok()?;
-    let now = now_epoch();
     for q in queues {
         let cap = q.max_concurrent.unwrap_or(settings.max_concurrent);
         let queue_active = db::active_in_queue(&db, &q.id).ok()?;
@@ -121,6 +125,7 @@ pub async fn dispatch_loop(state: &Arc<AppState>) {
                                 j.status = Status::Downloading;
                                 j.aria2_status = Some("active".into());
                                 j.manual_start = false;
+                                j.paused_by_rule = false;
                                 if j.started_at.is_none() {
                                     j.started_at = Some(now);
                                 }
@@ -174,6 +179,7 @@ pub async fn dispatch_loop(state: &Arc<AppState>) {
                             j.status = Status::Downloading;
                             j.aria2_status = Some("active".into());
                             j.manual_start = false;
+                            j.paused_by_rule = false;
                             j.started_at = Some(now);
                             j.finished_at = None;
                             j.error_code = None;
@@ -272,6 +278,7 @@ fn fail_job(
     j.status = Status::Failed;
     j.aria2_status = None;
     j.manual_start = false;
+    j.paused_by_rule = false;
     j.error_code = code;
     j.error_message = Some(message);
     j.finished_at = Some(now);

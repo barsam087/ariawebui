@@ -31,6 +31,7 @@ const EMPTY_OVERVIEW: Overview = {
   aria2Connected: false,
   effectiveDownloadLimit: 0,
   effectiveUploadLimit: 0,
+  effectiveStopDownloads: false,
 };
 
 const initialState: AppState = {

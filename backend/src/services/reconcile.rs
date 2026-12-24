@@ -125,6 +125,7 @@ pub fn plan_reconcile(
             j.status = next_status;
             j.aria2_status = Some(st.to_string());
             j.aria2_gid = None;
+            j.paused_by_rule = false;
             if next_status == Status::Completed {
                 let total = d.total_length();
                 if total > 0 {
@@ -153,6 +154,7 @@ pub fn plan_reconcile(
             j.status = Status::Queued;
             j.aria2_gid = None;
             j.aria2_status = None;
+            j.paused_by_rule = false;
             j.error_code = None;
             j.error_message = None;
             j.updated_at = now;
@@ -174,6 +176,7 @@ fn jobs_equal(a: &Job, b: &Job) -> bool {
         && a.completed_length == b.completed_length
         && a.name == b.name
         && a.seeder == b.seeder
+        && a.paused_by_rule == b.paused_by_rule
         && a.error_code == b.error_code
         && a.error_message == b.error_message
         && a.finished_at == b.finished_at
