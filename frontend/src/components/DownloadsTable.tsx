@@ -30,7 +30,8 @@ import { serverNow } from '../format';
 import { QUEUE_SORT_OPTIONS, sortQueueJobs, type QueueSortOption } from '../queueSort';
 import { useApp } from '../store';
 import type { Job, Queue, Status } from '../types';
-import { DownloadRow } from './DownloadRow';
+import { useMediaQuery } from '../useMediaQuery';
+import { DownloadCard, DownloadRow } from './DownloadRow';
 import { useToast } from './Toasts';
 
 const COLUMN_LABEL = Object.fromEntries(COLUMNS.map((c) => [c.id, c.label])) as Record<ColumnId, string>;
@@ -108,6 +109,7 @@ interface DownloadsTableProps {
 export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDownload }: DownloadsTableProps) {
   const { refresh } = useApp();
   const push = useToast();
+  const isDesktop = useMediaQuery('(min-width: 1024px)');
 
   const [columns, setColumns] = useState<ColumnId[]>(() => loadColumnOrder());
   const [dragId, setDragId] = useState<ColumnId | null>(null);
@@ -489,8 +491,8 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
   ).length;
 
   return (
-    <section className={`panel ${islandOpen ? 'mb-24 sm:mb-20' : ''}`} aria-label="Downloads">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3.5 sm:px-5">
+    <section className={`panel ${islandOpen ? 'mb-28 sm:mb-20' : ''}`} aria-label="Downloads">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-3.5 py-3 sm:px-5 sm:py-3.5">
         <div className="min-w-0">
           <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
             <h2 className="font-display text-[15px] leading-6 font-semibold tracking-tight text-ink">Downloads</h2>
@@ -501,13 +503,13 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
               {finished > 0 ? ` · ${finished} finished` : ''}
             </span>
           </div>
-          <p className="mt-0.5 text-[11px] leading-4 text-muted">
+          <p className="mt-0.5 hidden text-[11px] leading-4 text-muted sm:block">
             Showing <span className="font-medium text-ink-2">{activeQueueName}</span>. Start, stop and inspect
             downloads here.
           </p>
         </div>
 
-        <div ref={menuRef} className="relative flex items-center gap-2">
+        <div ref={menuRef} className="relative ml-auto flex items-center gap-2">
           <span className="hidden items-center gap-1.5 text-[11px] leading-4 text-muted xl:inline-flex">
             <GripVertical className="h-3.5 w-3.5" aria-hidden="true" />
             Drag headers to reorder
@@ -540,7 +542,7 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
           </button>
 
           {menu === 'sort' && (
-            <div className="absolute top-full right-0 z-20 mt-2 w-60 rounded-xl border border-line-strong bg-[#0d141d] p-2 shadow-[0_24px_60px_-12px_rgba(0,0,0,0.9)]">
+            <div className="absolute top-full right-0 z-20 mt-2 w-60 max-w-[calc(100vw-2rem)] rounded-xl border border-line-strong bg-[#0d141d] p-2 shadow-[0_24px_60px_-12px_rgba(0,0,0,0.9)]">
               <div className="px-2 pt-1 pb-2 text-[10px] font-semibold tracking-[0.14em] text-muted uppercase">
                 Sort queued downloads
               </div>
@@ -566,7 +568,7 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
           )}
 
           {menu === 'columns' && (
-            <div className="absolute top-full right-0 z-20 mt-2 w-72 rounded-xl border border-line-strong bg-[#0d141d] p-2 shadow-[0_24px_60px_-12px_rgba(0,0,0,0.9)]">
+            <div className="absolute top-full right-0 z-20 mt-2 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-line-strong bg-[#0d141d] p-2 shadow-[0_24px_60px_-12px_rgba(0,0,0,0.9)]">
               <div className="flex items-center justify-between gap-2 px-2 pt-1 pb-2">
                 <span className="text-[10px] font-semibold tracking-[0.14em] text-muted uppercase">
                   Column order
@@ -622,102 +624,142 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
         </div>
       </div>
 
-      <div className={`overflow-x-auto ${orderedJobs.length > 0 ? 'rounded-b-xl' : ''}`}>
-        <table className="w-full min-w-[1120px] table-fixed border-collapse text-left">
-          <colgroup>
-            <col style={{ width: 40 }} />
-            {columns.map((id) => {
-              const width = COLUMNS.find((c) => c.id === id)?.width;
-              return <col key={id} style={width ? { width } : undefined} />;
-            })}
-          </colgroup>
-          <thead>
-            <tr className="border-b border-line bg-[#0c131c]">
-              <th
-                scope="col"
-                className="sticky left-0 z-10 w-10 bg-[#0c131c] px-2 py-2.5 shadow-[14px_0_18px_-16px_rgba(0,0,0,0.95)]"
-              >
-                <span className="flex items-center justify-center">
-                  <input
-                    ref={selectAllRef}
-                    type="checkbox"
-                    checked={allSelected}
-                    disabled={orderedJobs.length === 0 || bulkBusy}
-                    onChange={toggleAll}
-                    aria-label={
-                      allSelected ? 'Clear selection' : `Select all ${orderedJobs.length} downloads`
-                    }
-                    title={allSelected ? 'Clear selection' : 'Select all downloads in this queue'}
-                    className="h-4 w-4 cursor-pointer accent-cobalt disabled:cursor-not-allowed disabled:opacity-40"
-                  />
-                </span>
-              </th>
+      {isDesktop ? (
+        <div className={`overflow-x-auto ${orderedJobs.length > 0 ? 'rounded-b-xl' : ''}`}>
+          <table className="w-full min-w-[1120px] table-fixed border-collapse text-left">
+            <colgroup>
+              <col style={{ width: 40 }} />
               {columns.map((id) => {
-                const label = COLUMN_LABEL[id];
-                const isActions = id === 'actions';
-                const sticky = isActions && stickyActions;
-                return (
-                  <th
-                    key={id}
-                    scope="col"
-                    draggable
-                    onDragStart={(e) => onDragStart(e, id)}
-                    onDragOver={(e) => onDragOver(e, id)}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      handleDrop(id);
-                    }}
-                    onDragEnd={clearDrag}
-                    title="Drag to reorder column"
-                    className={`group cursor-grab px-3 py-2.5 text-[10px] leading-4 font-semibold tracking-[0.13em] text-muted uppercase select-none active:cursor-grabbing ${
-                      isActions ? 'text-right' : ''
-                    } ${
-                      sticky
-                        ? 'sticky right-0 z-10 bg-[#0c131c] shadow-[-14px_0_18px_-16px_rgba(0,0,0,0.95)]'
-                        : ''
-                    } ${dragId === id ? 'opacity-40' : ''} ${overId === id && dragId !== id ? 'drag-over bg-cobalt/[0.04]' : ''}`}
-                  >
-                    <span
-                      className={`inline-flex items-center gap-1.5 whitespace-nowrap ${
-                        isActions ? 'flex-row-reverse' : ''
-                      }`}
+                const width = COLUMNS.find((c) => c.id === id)?.width;
+                return <col key={id} style={width ? { width } : undefined} />;
+              })}
+            </colgroup>
+            <thead>
+              <tr className="border-b border-line bg-[#0c131c]">
+                <th
+                  scope="col"
+                  className="sticky left-0 z-10 w-10 bg-[#0c131c] px-2 py-2.5 shadow-[14px_0_18px_-16px_rgba(0,0,0,0.95)]"
+                >
+                  <span className="flex items-center justify-center">
+                    <input
+                      ref={selectAllRef}
+                      type="checkbox"
+                      checked={allSelected}
+                      disabled={orderedJobs.length === 0 || bulkBusy}
+                      onChange={toggleAll}
+                      aria-label={
+                        allSelected ? 'Clear selection' : `Select all ${orderedJobs.length} downloads`
+                      }
+                      title={allSelected ? 'Clear selection' : 'Select all downloads in this queue'}
+                      className="h-4 w-4 cursor-pointer accent-cobalt disabled:cursor-not-allowed disabled:opacity-40"
+                    />
+                  </span>
+                </th>
+                {columns.map((id) => {
+                  const label = COLUMN_LABEL[id];
+                  const isActions = id === 'actions';
+                  const sticky = isActions && stickyActions;
+                  return (
+                    <th
+                      key={id}
+                      scope="col"
+                      draggable
+                      onDragStart={(e) => onDragStart(e, id)}
+                      onDragOver={(e) => onDragOver(e, id)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        handleDrop(id);
+                      }}
+                      onDragEnd={clearDrag}
+                      title="Drag to reorder column"
+                      className={`group cursor-grab px-3 py-2.5 text-[10px] leading-4 font-semibold tracking-[0.13em] text-muted uppercase select-none active:cursor-grabbing ${
+                        isActions ? 'text-right' : ''
+                      } ${
+                        sticky
+                          ? 'sticky right-0 z-10 bg-[#0c131c] shadow-[-14px_0_18px_-16px_rgba(0,0,0,0.95)]'
+                          : ''
+                      } ${dragId === id ? 'opacity-40' : ''} ${overId === id && dragId !== id ? 'drag-over bg-cobalt/[0.04]' : ''}`}
                     >
-                      <GripVertical
-                        className="h-3 w-3 text-muted/45 transition-opacity group-hover:text-muted"
-                        aria-hidden="true"
-                      />
-                      {label}
-                    </span>
-                  </th>
+                      <span
+                        className={`inline-flex items-center gap-1.5 whitespace-nowrap ${
+                          isActions ? 'flex-row-reverse' : ''
+                        }`}
+                      >
+                        <GripVertical
+                          className="h-3 w-3 text-muted/45 transition-opacity group-hover:text-muted"
+                          aria-hidden="true"
+                        />
+                        {label}
+                      </span>
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {orderedJobs.map((job) => {
+                const qIndex = queuedIds.has(job.id) ? queuedJobs.findIndex((j) => j.id === job.id) : -1;
+                return (
+                  <DownloadRow
+                    key={job.id}
+                    job={job}
+                    columns={columns}
+                    queues={queues}
+                    queueName={queueNames[job.queueId]}
+                    now={now}
+                    canMoveUp={qIndex > 0}
+                    canMoveDown={qIndex >= 0 && qIndex < queuedJobs.length - 1}
+                    reordering={reordering}
+                    stickyActions={stickyActions}
+                    selected={selected.has(job.id)}
+                    selectionDisabled={bulkBusy}
+                    onToggleSelected={toggleSelected}
+                    onMoveQueued={moveQueued}
+                  />
                 );
               })}
-            </tr>
-          </thead>
-          <tbody>
-            {orderedJobs.map((job) => {
-              const qIndex = queuedIds.has(job.id) ? queuedJobs.findIndex((j) => j.id === job.id) : -1;
-              return (
-                <DownloadRow
-                  key={job.id}
-                  job={job}
-                  columns={columns}
-                  queues={queues}
-                  queueName={queueNames[job.queueId]}
-                  now={now}
-                  canMoveUp={qIndex > 0}
-                  canMoveDown={qIndex >= 0 && qIndex < queuedJobs.length - 1}
-                  reordering={reordering}
-                  stickyActions={stickyActions}
-                  selected={selected.has(job.id)}
-                  selectionDisabled={bulkBusy}
-                  onToggleSelected={toggleSelected}
-                  onMoveQueued={moveQueued}
-                />
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+            </tbody>
+          </table>
+        </div>
+      ) : orderedJobs.length > 0 ? (
+        <div className="rounded-b-xl">
+          <div className="flex items-center justify-between gap-2 border-b border-line/70 bg-white/[0.015] px-3.5 py-2 text-[11px] leading-4 text-muted">
+            <label className="flex cursor-pointer items-center gap-2">
+              <input
+                ref={selectAllRef}
+                type="checkbox"
+                checked={allSelected}
+                disabled={orderedJobs.length === 0 || bulkBusy}
+                onChange={toggleAll}
+                aria-label={allSelected ? 'Clear selection' : `Select all ${orderedJobs.length} downloads`}
+                className="h-4 w-4 cursor-pointer accent-cobalt disabled:cursor-not-allowed disabled:opacity-40"
+              />
+              Select all
+            </label>
+            {selectedCount > 0 && <span className="text-cobalt">{selectedCount} selected</span>}
+          </div>
+          {orderedJobs.map((job) => {
+            const qIndex = queuedIds.has(job.id) ? queuedJobs.findIndex((j) => j.id === job.id) : -1;
+            return (
+              <DownloadCard
+                key={job.id}
+                job={job}
+                columns={columns}
+                queues={queues}
+                queueName={queueNames[job.queueId]}
+                now={now}
+                canMoveUp={qIndex > 0}
+                canMoveDown={qIndex >= 0 && qIndex < queuedJobs.length - 1}
+                reordering={reordering}
+                selected={selected.has(job.id)}
+                selectionDisabled={bulkBusy}
+                onToggleSelected={toggleSelected}
+                onMoveQueued={moveQueued}
+              />
+            );
+          })}
+        </div>
+      ) : null}
 
       {orderedJobs.length === 0 && (
         <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
@@ -742,10 +784,10 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
         <div
           role="region"
           aria-label="Bulk actions for selected downloads"
-          className="fixed right-3 bottom-3 z-20 sm:right-6 sm:bottom-6"
+          className="fixed right-3 bottom-3 left-3 z-20 sm:right-6 sm:bottom-6 sm:left-auto"
         >
           {confirmingDelete ? (
-            <div className="sheet-in flex max-w-[calc(100vw-1.5rem)] flex-wrap items-center gap-x-2.5 gap-y-2 rounded-2xl border border-berry/40 bg-[#160e15]/95 p-2 pr-2 pl-3 shadow-[0_24px_70px_-12px_rgba(0,0,0,0.95)] ring-1 ring-white/[0.03] backdrop-blur-xl">
+            <div className="sheet-in flex w-full max-w-[calc(100vw-1.5rem)] flex-wrap items-center gap-x-2.5 gap-y-2 rounded-2xl border border-berry/40 bg-[#160e15]/95 p-2 pr-2 pl-3 shadow-[0_24px_70px_-12px_rgba(0,0,0,0.95)] ring-1 ring-white/[0.03] backdrop-blur-xl sm:w-auto">
               <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-berry/30 bg-berry/10 text-berry">
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               </span>
@@ -767,10 +809,10 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
                   Also delete files from disk
                 </label>
               </div>
-              <div className="ml-auto flex items-center gap-1.5">
+              <div className="ml-auto flex w-full items-center gap-1.5 sm:w-auto">
                 <button
                   type="button"
-                  className="btn btn-sm btn-ghost"
+                  className="btn btn-sm btn-ghost flex-1 sm:flex-none"
                   disabled={bulkBusy}
                   onClick={() => {
                     setConfirmingDelete(false);
@@ -781,7 +823,7 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
                 </button>
                 <button
                   type="button"
-                  className="btn btn-sm btn-danger whitespace-nowrap"
+                  className="btn btn-sm btn-danger flex-1 whitespace-nowrap sm:flex-none"
                   disabled={bulkBusy}
                   onClick={() => void bulkDelete()}
                 >
@@ -795,7 +837,7 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
               </div>
             </div>
           ) : (
-            <div className="sheet-in flex max-w-[calc(100vw-1.5rem)] flex-wrap items-center gap-x-1.5 gap-y-2 rounded-2xl border border-line-strong bg-[#0d141d]/95 p-2 pl-3 shadow-[0_24px_70px_-12px_rgba(0,0,0,0.95)] ring-1 ring-white/[0.03] backdrop-blur-xl">
+            <div className="sheet-in flex w-full max-w-[calc(100vw-1.5rem)] flex-wrap items-center gap-x-1.5 gap-y-2 rounded-2xl border border-line-strong bg-[#0d141d]/95 p-2 pl-3 shadow-[0_24px_70px_-12px_rgba(0,0,0,0.95)] ring-1 ring-white/[0.03] backdrop-blur-xl sm:w-auto">
               <div className="mr-1 flex items-center gap-2">
                 <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full border border-cobalt/30 bg-cobalt/15 text-cobalt">
                   <Check className="h-3.5 w-3.5" aria-hidden="true" />
@@ -818,7 +860,7 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
                 </button>
               </div>
               <span aria-hidden="true" className="hidden h-6 w-px bg-line-strong sm:block" />
-              <div className="flex items-center gap-1.5">
+              <div className="flex w-full items-center gap-1.5 sm:w-auto">
                 <button
                   type="button"
                   disabled={bulkBusy || startPlan.length === 0}
@@ -828,7 +870,7 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
                       ? `Start ${startPlan.length} selected download${startPlan.length === 1 ? '' : 's'}`
                       : 'Selected downloads are already running or finished'
                   }
-                  className="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-go/30 bg-go/10 px-2.5 text-xs leading-4 font-semibold whitespace-nowrap text-go transition-colors hover:border-go/50 hover:bg-go/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-go disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:border-go/30 disabled:hover:bg-go/10"
+                  className="inline-flex h-8 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-go/30 bg-go/10 px-2.5 text-xs leading-4 font-semibold whitespace-nowrap text-go transition-colors hover:border-go/50 hover:bg-go/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-go disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:border-go/30 disabled:hover:bg-go/10 sm:flex-none"
                 >
                   {bulkPending === 'start' ? (
                     <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -846,7 +888,7 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
                       ? `Stop ${stopPlan.length} selected download${stopPlan.length === 1 ? '' : 's'} (pause running, cancel queued)`
                       : 'Selected downloads have nothing to stop'
                   }
-                  className="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-signal/30 bg-signal/10 px-2.5 text-xs leading-4 font-semibold whitespace-nowrap text-signal transition-colors hover:border-signal/50 hover:bg-signal/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:border-signal/30 disabled:hover:bg-signal/10"
+                  className="inline-flex h-8 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-signal/30 bg-signal/10 px-2.5 text-xs leading-4 font-semibold whitespace-nowrap text-signal transition-colors hover:border-signal/50 hover:bg-signal/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:border-signal/30 disabled:hover:bg-signal/10 sm:flex-none"
                 >
                   {bulkPending === 'stop' ? (
                     <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -863,7 +905,7 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
                     setConfirmingDelete(true);
                   }}
                   title={`Delete ${selectedCount} selected download${selectedCount === 1 ? '' : 's'}`}
-                  className="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-berry/30 bg-berry/10 px-2.5 text-xs leading-4 font-semibold whitespace-nowrap text-berry transition-colors hover:border-berry/50 hover:bg-berry/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-berry disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:border-berry/30 disabled:hover:bg-berry/10"
+                  className="inline-flex h-8 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-berry/30 bg-berry/10 px-2.5 text-xs leading-4 font-semibold whitespace-nowrap text-berry transition-colors hover:border-berry/50 hover:bg-berry/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-berry disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:border-berry/30 disabled:hover:bg-berry/10 sm:flex-none"
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   Delete

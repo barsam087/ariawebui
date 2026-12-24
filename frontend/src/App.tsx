@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CirclePause,
   Clock3,
   Download,
+  EllipsisVertical,
   LoaderCircle,
   Menu,
   PauseCircle,
@@ -29,24 +30,24 @@ type Dialog = 'add' | 'settings' | 'queues' | 'clear-completed' | null;
 function QueueStatusPill({ queue }: { queue: Queue }) {
   if (queue.paused) {
     return (
-      <span className="badge border-signal/30 bg-signal/10 text-signal">
+      <span className="badge shrink-0 border-signal/30 bg-signal/10 text-signal">
         <PauseCircle className="h-3 w-3" aria-hidden="true" />
-        Stopped
+        <span className="sr-only sm:not-sr-only">Stopped</span>
       </span>
     );
   }
   if (queue.openNow) {
     return (
-      <span className="badge border-go/30 bg-go/10 text-go">
+      <span className="badge shrink-0 border-go/30 bg-go/10 text-go">
         <LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" />
-        Running
+        <span className="sr-only sm:not-sr-only">Running</span>
       </span>
     );
   }
   return (
-    <span className="badge border-signal/30 bg-signal/10 text-signal">
+    <span className="badge shrink-0 border-signal/30 bg-signal/10 text-signal">
       <Clock3 className="h-3 w-3" aria-hidden="true" />
-      Closed now
+      <span className="sr-only sm:not-sr-only">Closed now</span>
     </span>
   );
 }
@@ -59,12 +60,37 @@ function Shell() {
   const [dialog, setDialog] = useState<Dialog>(null);
   const [selectedQueueId, setSelectedQueueId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [queueMenuOpen, setQueueMenuOpen] = useState(false);
+  const queueMenuRef = useRef<HTMLDivElement>(null);
   const [queuePending, setQueuePending] = useState(false);
   const [stopAllPending, setStopAllPending] = useState(false);
   const [globalPending, setGlobalPending] = useState(false);
   const [reorderingQueues, setReorderingQueues] = useState(false);
   const [clearPending, setClearPending] = useState(false);
   const [clearDeleteFiles, setClearDeleteFiles] = useState(false);
+
+  useEffect(() => {
+    if (dialog) setQueueMenuOpen(false);
+  }, [dialog]);
+
+  // Close the phone overflow menu on outside click or Escape.
+  useEffect(() => {
+    if (!queueMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (queueMenuRef.current && !queueMenuRef.current.contains(e.target as Node)) {
+        setQueueMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setQueueMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [queueMenuOpen]);
 
   const orderedQueues = useMemo(
     () => [...queues].sort((a, b) => a.position - b.position || a.id.localeCompare(b.id)),
@@ -234,11 +260,11 @@ function Shell() {
       />
 
       <div className="flex min-h-screen min-w-0 flex-col xl:pl-64">
-        <header className="sticky top-0 z-20 border-b border-line bg-[#080c12]/85 backdrop-blur-xl">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3 sm:px-5 lg:px-6">
+        <header className="sticky top-0 z-20 border-b border-line bg-[#080c12]/90 backdrop-blur-xl">
+          <div className="flex items-center gap-2 px-3 py-2.5 sm:gap-4 sm:px-5 sm:py-3 lg:px-6">
             <button
               type="button"
-              className="icon-btn -ml-1.5 border-line-strong bg-[#0d141d] text-ink xl:hidden"
+              className="icon-btn border-line-strong bg-[#0d141d] text-ink xl:hidden"
               aria-label="Open sidebar"
               onClick={() => setSidebarOpen(true)}
             >
@@ -246,27 +272,110 @@ function Shell() {
             </button>
 
             <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                <h1 className="truncate font-display text-xl leading-7 font-semibold tracking-tight text-ink">
+              <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
+                <h1 className="truncate font-display text-base leading-6 font-semibold tracking-tight text-ink sm:text-xl sm:leading-7">
                   {activeQueue?.name ?? 'No queue selected'}
                 </h1>
                 {activeQueue && <QueueStatusPill queue={activeQueue} />}
               </div>
-              <p className="mt-0.5 truncate text-xs leading-5 text-muted">
+              <p className="mt-0.5 truncate text-[11px] leading-4 text-muted sm:text-xs sm:leading-5">
                 {activeQueue ? (
                   <>
                     {activeQueue.stats.active} active · {activeQueue.stats.waiting} waiting
-                    {activeQueue.schedule && activeQueue.nextChangeAt !== null
-                      ? ` · next window change ${toLocalString(activeQueue.nextChangeAt, activeQueue.schedule.timezone)}`
-                      : ' · always open'}
+                    <span className="hidden sm:inline">
+                      {activeQueue.schedule && activeQueue.nextChangeAt !== null
+                        ? ` · next window change ${toLocalString(activeQueue.nextChangeAt, activeQueue.schedule.timezone)}`
+                        : ' · always open'}
+                    </span>
                   </>
                 ) : (
-                  'Create a queue with the + button in the sidebar.'
+                  <>
+                    <span className="sm:hidden">Open the menu to pick a queue.</span>
+                    <span className="hidden sm:inline">Create a queue with the + button in the sidebar.</span>
+                  </>
                 )}
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            {/* Phone: compact icon actions, secondary queue actions in the overflow menu. */}
+            <div className="flex shrink-0 items-center gap-1.5 sm:hidden">
+              <button
+                type="button"
+                className={`icon-btn h-9 w-9 border ${
+                  activeQueueIsPaused
+                    ? 'border-cobalt bg-cobalt text-[#04141a] hover:border-[#67e8f9] hover:bg-[#67e8f9] hover:text-[#04141a]'
+                    : 'border-line-strong bg-[#141d29] text-ink'
+                }`}
+                disabled={!activeQueue || queuePending}
+                onClick={() => void toggleActiveQueue()}
+                aria-label={activeQueueIsPaused ? 'Start queue' : 'Stop queue'}
+                title={activeQueue ? (activeQueueIsPaused ? 'Start the active queue' : 'Stop the active queue') : undefined}
+              >
+                {queuePending ? (
+                  <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : activeQueueIsPaused ? (
+                  <Play className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Square className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+              <button
+                type="button"
+                className="icon-btn h-9 w-9 border border-cobalt bg-cobalt text-[#04141a] hover:border-[#67e8f9] hover:bg-[#67e8f9] hover:text-[#04141a]"
+                onClick={() => setDialog('add')}
+                aria-label="Add download"
+                title="Add a download to the active queue"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <div ref={queueMenuRef} className="relative">
+                <button
+                  type="button"
+                  className="icon-btn h-9 w-9 border border-line-strong bg-[#141d29] text-ink"
+                  aria-label="More queue actions"
+                  aria-haspopup="true"
+                  aria-expanded={queueMenuOpen}
+                  onClick={() => setQueueMenuOpen((v) => !v)}
+                >
+                  <EllipsisVertical className="h-4 w-4" aria-hidden="true" />
+                </button>
+                {queueMenuOpen && (
+                  <div className="absolute top-full right-0 z-30 mt-2 w-56 rounded-xl border border-line-strong bg-[#0d141d] p-1.5 shadow-[0_24px_60px_-12px_rgba(0,0,0,0.9)]">
+                    <button
+                      type="button"
+                      disabled={!activeQueue || completedCount === 0}
+                      onClick={() => {
+                        setQueueMenuOpen(false);
+                        openClearCompleted();
+                      }}
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs leading-5 font-medium text-ink-2 transition-colors hover:bg-white/[0.04] hover:text-ink disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-ink-2"
+                    >
+                      <Trash2 className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
+                      Clear completed{completedCount > 0 ? ` (${completedCount})` : ''}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!activeQueue || stopAllPending || (activeDownloadCount === 0 && activeQueueIsPaused)}
+                      onClick={() => {
+                        setQueueMenuOpen(false);
+                        void stopAllInActiveQueue();
+                      }}
+                      className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs leading-5 font-medium text-ink-2 transition-colors hover:bg-white/[0.04] hover:text-ink disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-ink-2"
+                    >
+                      {stopAllPending ? (
+                        <LoaderCircle className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Square className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
+                      )}
+                      Stop all{activeDownloadCount > 0 ? ` (${activeDownloadCount})` : ''}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Tablet and desktop: labeled actions stay visible. */}
+            <div className="hidden flex-wrap items-center gap-2 sm:flex">
               <button
                 type="button"
                 className="btn btn-danger"
@@ -328,27 +437,27 @@ function Shell() {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1560px] flex-1 px-4 py-5 sm:px-5 lg:px-6">
+        <main className="mx-auto w-full max-w-[1560px] flex-1 px-3 py-3.5 sm:px-5 sm:py-5 lg:px-6">
           {(!connected || overview.queuePaused || activeQueueIsPaused) && (
-            <div className="mb-4 space-y-2.5">
+            <div className="mb-3 space-y-2 sm:mb-4 sm:space-y-2.5">
               {!connected && (
                 <div
                   role="status"
-                  className="flex items-start gap-3 rounded-xl border border-signal/30 bg-signal/[0.07] px-4 py-3 text-[13px] leading-5 text-amber-200"
+                  className="flex items-start gap-2.5 rounded-xl border border-signal/30 bg-signal/[0.07] px-3.5 py-2.5 text-xs leading-5 text-amber-200 sm:gap-3 sm:px-4 sm:py-3 sm:text-[13px]"
                 >
                   <WifiOff className="mt-0.5 h-4 w-4 shrink-0 text-signal" aria-hidden="true" />
                   <span>
-                    <strong className="font-semibold text-amber-100">Live connection lost.</strong> Trying to
-                    reconnect — the view refreshes automatically when the stream is back.
+                    <strong className="font-semibold text-amber-100">Live connection lost.</strong> Reconnecting
+                    — the view refreshes automatically when the stream is back.
                   </span>
                 </div>
               )}
               {overview.queuePaused && (
                 <div
                   role="status"
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-signal/30 bg-signal/[0.07] px-4 py-3 text-[13px] leading-5 text-amber-200"
+                  className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-signal/30 bg-signal/[0.07] px-3.5 py-2.5 text-xs leading-5 text-amber-200 sm:gap-3 sm:px-4 sm:py-3 sm:text-[13px]"
                 >
-                  <span className="flex items-start gap-3">
+                  <span className="flex min-w-0 flex-1 items-start gap-2.5 sm:gap-3">
                     <CirclePause className="mt-0.5 h-4 w-4 shrink-0 text-signal" aria-hidden="true" />
                     <span>
                       <strong className="font-semibold text-amber-100">Global queue paused.</strong> Running
@@ -357,7 +466,7 @@ function Shell() {
                   </span>
                   <button
                     type="button"
-                    className="btn btn-sm"
+                    className="btn btn-sm shrink-0"
                     disabled={globalPending}
                     onClick={() => void resumeGlobalQueue()}
                   >
@@ -370,16 +479,15 @@ function Shell() {
                   </button>
                 </div>
               )}
-              {activeQueueIsPaused && activeQueue && (
+              {activeQueueIsPaused && activeQueue && !overview.queuePaused && (
                 <div
                   role="status"
-                  className="flex items-start gap-3 rounded-xl border border-line-strong bg-white/[0.03] px-4 py-3 text-[13px] leading-5 text-ink-2"
+                  className="flex items-start gap-2.5 rounded-xl border border-line-strong bg-white/[0.03] px-3.5 py-2.5 text-xs leading-5 text-ink-2 sm:gap-3 sm:px-4 sm:py-3 sm:text-[13px]"
                 >
                   <PauseCircle className="mt-0.5 h-4 w-4 shrink-0 text-signal" aria-hidden="true" />
                   <span>
-                    <strong className="font-semibold text-ink">“{activeQueue.name}” is stopped.</strong> Queued
-                    downloads wait until you start the queue, but you can still run any single download
-                    with its play button — it only occupies a slot while running.
+                    <strong className="font-semibold text-ink">“{activeQueue.name}” is stopped.</strong>{' '}
+                    Queued downloads wait until you start the queue, or run any one with its play button.
                   </span>
                 </div>
               )}
