@@ -41,6 +41,7 @@ pub struct EffectiveLimits {
     pub download_limit: u64,
     pub upload_limit: u64,
     pub rule_id: Option<String>,
+    pub stop_downloads: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +57,7 @@ pub struct SpeedRule {
     pub timezone: String,
     pub download_limit: u64,
     pub upload_limit: u64,
+    pub stop_downloads: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -200,6 +202,10 @@ pub struct Job {
     /// even while its queue is paused or outside its schedule window.
     #[serde(skip)]
     pub manual_start: bool,
+    /// Internal flag: paused automatically by a bandwidth rule that stops
+    /// downloads during its window; resumed when that window ends.
+    #[serde(skip)]
+    pub paused_by_rule: bool,
     #[serde(skip)]
     pub updated_at: i64,
     // Live fields (non-null only while downloading).
@@ -240,6 +246,7 @@ impl Job {
             aria2_status: None,
             seeder: false,
             manual_start: false,
+            paused_by_rule: false,
             updated_at: now,
             download_speed: None,
             upload_speed: None,
@@ -275,6 +282,7 @@ pub struct Overview {
     pub aria2_connected: bool,
     pub effective_download_limit: u64,
     pub effective_upload_limit: u64,
+    pub effective_stop_downloads: bool,
 }
 
 #[derive(Clone, Debug, Default)]

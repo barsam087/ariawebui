@@ -83,6 +83,7 @@ export function BandwidthTab() {
   const [name, setName] = useState('');
   const [dlKb, setDlKb] = useState('1024');
   const [ulKb, setUlKb] = useState('0');
+  const [stopDl, setStopDl] = useState(false);
   const [schedule, setSchedule] = useState<ScheduleDraft>(() => {
     const d = defaultScheduleDraft();
     return { ...d, start: '09:00', end: '17:00' };
@@ -94,6 +95,7 @@ export function BandwidthTab() {
   const [editName, setEditName] = useState('');
   const [editDlKb, setEditDlKb] = useState('0');
   const [editUlKb, setEditUlKb] = useState('0');
+  const [editStopDl, setEditStopDl] = useState(false);
   const [editSchedule, setEditSchedule] = useState<ScheduleDraft>(() => defaultScheduleDraft());
 
   const reload = useCallback(async () => {
@@ -179,8 +181,8 @@ export function BandwidthTab() {
       push(sched.error, 'error');
       return;
     }
-    const dl = parseKbToBytes(dlKb, 'Download limit');
-    const ul = parseKbToBytes(ulKb, 'Upload limit');
+    const dl = stopDl ? { bytes: 0 } : parseKbToBytes(dlKb, 'Download limit');
+    const ul = stopDl ? { bytes: 0 } : parseKbToBytes(ulKb, 'Upload limit');
     if (dl.error || ul.error) {
       push(dl.error ?? ul.error ?? 'Invalid limits.', 'error');
       return;
@@ -195,6 +197,7 @@ export function BandwidthTab() {
         timezone: sched.timezone ?? 'UTC',
         downloadLimit: dl.bytes ?? 0,
         uploadLimit: ul.bytes ?? 0,
+        stopDownloads: stopDl,
       });
       push(`Rule “${trimmed}” created.`, 'success');
       setName('');
@@ -213,6 +216,7 @@ export function BandwidthTab() {
     setEditName(rule.name);
     setEditDlKb(limitToKb(rule.downloadLimit));
     setEditUlKb(limitToKb(rule.uploadLimit));
+    setEditStopDl(rule.stopDownloads);
     setEditSchedule(draftFromRule(rule));
   };
 
@@ -227,8 +231,8 @@ export function BandwidthTab() {
       push(sched.error, 'error');
       return;
     }
-    const dl = parseKbToBytes(editDlKb, 'Download limit');
-    const ul = parseKbToBytes(editUlKb, 'Upload limit');
+    const dl = editStopDl ? { bytes: 0 } : parseKbToBytes(editDlKb, 'Download limit');
+    const ul = editStopDl ? { bytes: 0 } : parseKbToBytes(editUlKb, 'Upload limit');
     if (dl.error || ul.error) {
       push(dl.error ?? ul.error ?? 'Invalid limits.', 'error');
       return;
@@ -242,6 +246,7 @@ export function BandwidthTab() {
         timezone: sched.timezone ?? rule.timezone,
         downloadLimit: dl.bytes ?? rule.downloadLimit,
         uploadLimit: ul.bytes ?? rule.uploadLimit,
+        stopDownloads: editStopDl,
       }),
     );
     if (ok) {
@@ -322,18 +327,26 @@ export function BandwidthTab() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 font-mono text-xs tabular-nums">
-          <span className="rounded-[3px] border border-line-strong bg-sheet px-2 py-1">
-            ↓{' '}
-            {overview.effectiveDownloadLimit > 0
-              ? formatSpeed(overview.effectiveDownloadLimit)
-              : 'unlimited'}
-          </span>
-          <span className="rounded-[3px] border border-line-strong bg-sheet px-2 py-1">
-            ↑{' '}
-            {overview.effectiveUploadLimit > 0
-              ? formatSpeed(overview.effectiveUploadLimit)
-              : 'unlimited'}
-          </span>
+          {overview.effectiveStopDownloads ? (
+            <span className="rounded-[3px] border border-berry bg-berry/10 px-2 py-1 font-semibold text-berry">
+              ⏸ downloads stopped
+            </span>
+          ) : (
+            <>
+              <span className="rounded-[3px] border border-line-strong bg-sheet px-2 py-1">
+                ↓{' '}
+                {overview.effectiveDownloadLimit > 0
+                  ? formatSpeed(overview.effectiveDownloadLimit)
+                  : 'unlimited'}
+              </span>
+              <span className="rounded-[3px] border border-line-strong bg-sheet px-2 py-1">
+                ↑{' '}
+                {overview.effectiveUploadLimit > 0
+                  ? formatSpeed(overview.effectiveUploadLimit)
+                  : 'unlimited'}
+              </span>
+            </>
+          )}
         </div>
       </div>
 
@@ -377,10 +390,16 @@ export function BandwidthTab() {
                       <p className="mt-1 text-xs leading-5 text-muted">
                         {formatWindow(rule.startMinute, rule.endMinute, rule.days, rule.timezone)}
                       </p>
-                      <p className="mt-0.5 font-mono text-xs text-ink-2 tabular-nums">
-                        ↓ {rule.downloadLimit > 0 ? formatSpeed(rule.downloadLimit) : 'unlimited'} · ↑{' '}
-                        {rule.uploadLimit > 0 ? formatSpeed(rule.uploadLimit) : 'unlimited'}
-                      </p>
+                      {rule.stopDownloads ? (
+                        <p className="mt-0.5 font-mono text-xs font-semibold text-berry tabular-nums">
+                          ⏸ downloads stopped completely
+                        </p>
+                      ) : (
+                        <p className="mt-0.5 font-mono text-xs text-ink-2 tabular-nums">
+                          ↓ {rule.downloadLimit > 0 ? formatSpeed(rule.downloadLimit) : 'unlimited'} · ↑{' '}
+                          {rule.uploadLimit > 0 ? formatSpeed(rule.uploadLimit) : 'unlimited'}
+                        </p>
+                      )}
                       {rule.enabled && rule.timezone && (
                         <p className="mt-0.5 text-[11px] leading-4 text-muted">
                           Times shown in {rule.timezone}; stored as UTC and DST-safe.
@@ -457,56 +476,79 @@ export function BandwidthTab() {
                               maxLength={64}
                             />
                           </div>
-                          <div>
-                            <label className="label" htmlFor={`rule-dl-${rule.id}`}>
-                              Download limit <span className="font-normal text-muted/80">(KB/s)</span>
-                            </label>
+                          {!editStopDl && (
+                            <>
+                              <div>
+                                <label className="label" htmlFor={`rule-dl-${rule.id}`}>
+                                  Download limit{' '}
+                                  <span className="font-normal text-muted/80">(KB/s)</span>
+                                </label>
+                                <input
+                                  id={`rule-dl-${rule.id}`}
+                                  type="number"
+                                  min={0}
+                                  step="any"
+                                  inputMode="decimal"
+                                  className="field font-mono text-[13px]"
+                                  value={editDlKb}
+                                  onChange={(e) => setEditDlKb(e.target.value)}
+                                  disabled={pending !== null}
+                                />
+                                <p className="mt-1 text-[11px] leading-4 text-muted">
+                                  {(() => {
+                                    const parsed = Number(editDlKb);
+                                    if (!Number.isFinite(parsed) || parsed < 0) return '';
+                                    return parsed === 0
+                                      ? '0 = unlimited'
+                                      : `≈ ${formatSpeed(Math.round(parsed * 1024))}`;
+                                  })()}
+                                </p>
+                              </div>
+                              <div>
+                                <label className="label" htmlFor={`rule-ul-${rule.id}`}>
+                                  Upload limit{' '}
+                                  <span className="font-normal text-muted/80">(KB/s)</span>
+                                </label>
+                                <input
+                                  id={`rule-ul-${rule.id}`}
+                                  type="number"
+                                  min={0}
+                                  step="any"
+                                  inputMode="decimal"
+                                  className="field font-mono text-[13px]"
+                                  value={editUlKb}
+                                  onChange={(e) => setEditUlKb(e.target.value)}
+                                  disabled={pending !== null}
+                                />
+                                <p className="mt-1 text-[11px] leading-4 text-muted">
+                                  {(() => {
+                                    const parsed = Number(editUlKb);
+                                    if (!Number.isFinite(parsed) || parsed < 0) return '';
+                                    return parsed === 0
+                                      ? '0 = unlimited'
+                                      : `≈ ${formatSpeed(Math.round(parsed * 1024))}`;
+                                  })()}
+                                </p>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                        <div>
+                          <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-ink">
                             <input
-                              id={`rule-dl-${rule.id}`}
-                              type="number"
-                              min={0}
-                              step="any"
-                              inputMode="decimal"
-                              className="field font-mono text-[13px]"
-                              value={editDlKb}
-                              onChange={(e) => setEditDlKb(e.target.value)}
+                              type="checkbox"
+                              className="accent-cobalt"
+                              checked={editStopDl}
+                              onChange={(e) => setEditStopDl(e.target.checked)}
                               disabled={pending !== null}
                             />
-                            <p className="mt-1 text-[11px] leading-4 text-muted">
-                              {(() => {
-                                const parsed = Number(editDlKb);
-                                if (!Number.isFinite(parsed) || parsed < 0) return '';
-                                return parsed === 0
-                                  ? '0 = unlimited'
-                                  : `≈ ${formatSpeed(Math.round(parsed * 1024))}`;
-                              })()}
-                            </p>
-                          </div>
-                          <div>
-                            <label className="label" htmlFor={`rule-ul-${rule.id}`}>
-                              Upload limit <span className="font-normal text-muted/80">(KB/s)</span>
-                            </label>
-                            <input
-                              id={`rule-ul-${rule.id}`}
-                              type="number"
-                              min={0}
-                              step="any"
-                              inputMode="decimal"
-                              className="field font-mono text-[13px]"
-                              value={editUlKb}
-                              onChange={(e) => setEditUlKb(e.target.value)}
-                              disabled={pending !== null}
-                            />
-                            <p className="mt-1 text-[11px] leading-4 text-muted">
-                              {(() => {
-                                const parsed = Number(editUlKb);
-                                if (!Number.isFinite(parsed) || parsed < 0) return '';
-                                return parsed === 0
-                                  ? '0 = unlimited'
-                                  : `≈ ${formatSpeed(Math.round(parsed * 1024))}`;
-                              })()}
-                            </p>
-                          </div>
+                            Stop all downloads completely during this window
+                          </label>
+                          <p className="mt-1 text-[11px] leading-4 text-muted">
+                            Running downloads are paused and new ones are held while the window is
+                            active; they resume automatically when it ends. Speed limits are not used
+                            during a stop window.
+                          </p>
                         </div>
                         <ScheduleFields
                           idPrefix={`rule-sched-${rule.id}`}
@@ -559,8 +601,9 @@ export function BandwidthTab() {
       <form onSubmit={create} noValidate className="border-t border-line bg-paper px-4 py-4 sm:px-5">
         <h3 className="font-display text-sm font-bold tracking-wide text-ink uppercase">New rule</h3>
         <p className="mt-0.5 text-xs leading-5 text-muted">
-          Rules override the overall limits from Settings while their window is active. The first
-          matching enabled rule in the list wins; if none match, the Settings fallback applies.
+          Rules override the overall limits from Settings while their window is active, or stop all
+          downloads completely for that window. The first matching enabled rule in the list wins; if
+          none match, the Settings fallback applies.
         </p>
         <div className="mt-3 grid gap-3">
           <div className="grid gap-x-4 gap-y-3 sm:grid-cols-3">
@@ -579,52 +622,76 @@ export function BandwidthTab() {
                 maxLength={64}
               />
             </div>
-            <div>
-              <label className="label" htmlFor="new-rule-dl">
-                Download limit <span className="font-normal text-muted/80">(KB/s)</span>
-              </label>
+            {!stopDl && (
+              <>
+                <div>
+                  <label className="label" htmlFor="new-rule-dl">
+                    Download limit <span className="font-normal text-muted/80">(KB/s)</span>
+                  </label>
+                  <input
+                    id="new-rule-dl"
+                    type="number"
+                    min={0}
+                    step="any"
+                    inputMode="decimal"
+                    className="field font-mono text-[13px]"
+                    value={dlKb}
+                    onChange={(e) => setDlKb(e.target.value)}
+                    disabled={creating}
+                  />
+                  <p className="mt-1 text-[11px] leading-4 text-muted">
+                    {(() => {
+                      const parsed = Number(dlKb);
+                      if (!Number.isFinite(parsed) || parsed < 0) return '';
+                      return parsed === 0
+                        ? '0 = unlimited'
+                        : `≈ ${formatSpeed(Math.round(parsed * 1024))}`;
+                    })()}
+                  </p>
+                </div>
+                <div>
+                  <label className="label" htmlFor="new-rule-ul">
+                    Upload limit <span className="font-normal text-muted/80">(KB/s)</span>
+                  </label>
+                  <input
+                    id="new-rule-ul"
+                    type="number"
+                    min={0}
+                    step="any"
+                    inputMode="decimal"
+                    className="field font-mono text-[13px]"
+                    value={ulKb}
+                    onChange={(e) => setUlKb(e.target.value)}
+                    disabled={creating}
+                  />
+                  <p className="mt-1 text-[11px] leading-4 text-muted">
+                    {(() => {
+                      const parsed = Number(ulKb);
+                      if (!Number.isFinite(parsed) || parsed < 0) return '';
+                      return parsed === 0
+                        ? '0 = unlimited'
+                        : `≈ ${formatSpeed(Math.round(parsed * 1024))}`;
+                    })()}
+                  </p>
+                </div>
+              </>
+            )}
+          </div>
+          <div>
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-ink">
               <input
-                id="new-rule-dl"
-                type="number"
-                min={0}
-                step="any"
-                inputMode="decimal"
-                className="field font-mono text-[13px]"
-                value={dlKb}
-                onChange={(e) => setDlKb(e.target.value)}
+                type="checkbox"
+                className="accent-cobalt"
+                checked={stopDl}
+                onChange={(e) => setStopDl(e.target.checked)}
                 disabled={creating}
               />
-              <p className="mt-1 text-[11px] leading-4 text-muted">
-                {(() => {
-                  const parsed = Number(dlKb);
-                  if (!Number.isFinite(parsed) || parsed < 0) return '';
-                  return parsed === 0 ? '0 = unlimited' : `≈ ${formatSpeed(Math.round(parsed * 1024))}`;
-                })()}
-              </p>
-            </div>
-            <div>
-              <label className="label" htmlFor="new-rule-ul">
-                Upload limit <span className="font-normal text-muted/80">(KB/s)</span>
-              </label>
-              <input
-                id="new-rule-ul"
-                type="number"
-                min={0}
-                step="any"
-                inputMode="decimal"
-                className="field font-mono text-[13px]"
-                value={ulKb}
-                onChange={(e) => setUlKb(e.target.value)}
-                disabled={creating}
-              />
-              <p className="mt-1 text-[11px] leading-4 text-muted">
-                {(() => {
-                  const parsed = Number(ulKb);
-                  if (!Number.isFinite(parsed) || parsed < 0) return '';
-                  return parsed === 0 ? '0 = unlimited' : `≈ ${formatSpeed(Math.round(parsed * 1024))}`;
-                })()}
-              </p>
-            </div>
+              Stop all downloads completely during this window
+            </label>
+            <p className="mt-1 text-[11px] leading-4 text-muted">
+              Running downloads are paused and new ones are held while the window is active; they
+              resume automatically when it ends. Speed limits are not used during a stop window.
+            </p>
           </div>
           <ScheduleFields
             idPrefix="new-rule-sched"

@@ -50,6 +50,7 @@ mod tests {
             aria2_connected: true,
             effective_download_limit: 0,
             effective_upload_limit: 0,
+            effective_stop_downloads: false,
         }
     }
 
