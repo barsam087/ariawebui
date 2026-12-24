@@ -145,6 +145,14 @@ pub async fn resume(
     Ok(Json(queues::set_queue_paused(&state, &id, false)?))
 }
 
+pub async fn stop_all(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let (_queue, stopped) = queues::stop_all_queue(&state, &id).await?;
+    Ok(Json(json!({ "ok": true, "stopped": stopped })))
+}
+
 #[derive(Deserialize)]
 pub struct OrderBody {
     pub ids: Vec<String>,

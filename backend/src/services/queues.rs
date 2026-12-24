@@ -1,10 +1,11 @@
 use crate::db;
 use crate::errors::{AppError, lock_db};
 use crate::models::{Job, Queue, QueueSchedule, QueueStats};
-use crate::services::jobs::now_epoch;
+use crate::services::jobs::{now_epoch, pause_job};
 use crate::services::windows::{in_window, next_boundary, parse_valid_tz, validate_window};
 use crate::state::AppState;
 use chrono_tz::Tz;
+use futures_util::future::join_all;
 use std::collections::HashSet;
 
 pub struct QueueScheduleInput {
@@ -215,6 +216,56 @@ pub fn set_queue_paused(state: &AppState, id: &str, paused: bool) -> Result<Queu
     state.emit_queues();
     state.notify_dispatch();
     Ok(updated)
+}
+
+/// Stop a queue and pause every actively downloading job in it right away.
+/// Manual-start overrides in the queue are cleared so nothing restarts until
+/// the user explicitly resumes. Returns the queue and how many downloads paused.
+pub async fn stop_all_queue(
+    state: &std::sync::Arc<AppState>,
+    id: &str,
+) -> Result<(Queue, usize), AppError> {
+    let now = now_epoch();
+    // Serialize with the dispatcher so no queued job starts mid-stop.
+    let dispatch_guard = state.dispatch_lock.lock().await;
+    let downloading: Vec<String>;
+    {
+        let db = lock_db(&state.db)?;
+        let mut q = db::get_queue(&db, id)?.ok_or(AppError::NotFound)?;
+        q.paused = true;
+        q.updated_at = now;
+        db::update_queue(&db, &q)?;
+        db::clear_manual_start_in_queue(&db, id, now)?;
+        downloading = db::list_jobs_filtered(&db, Some("downloading"), Some(id))?
+            .into_iter()
+            .filter(|j| j.aria2_gid.is_some())
+            .map(|j| j.id)
+            .collect();
+    }
+    state.emit_queues();
+
+    let results = join_all(downloading.iter().map(|job_id| pause_job(state, job_id))).await;
+    let stopped = results
+        .into_iter()
+        .filter_map(|r| match r {
+            Ok(_) => Some(()),
+            Err(e) => {
+                tracing::warn!("stop-all failed to pause a job: {e}");
+                None
+            }
+        })
+        .count();
+
+    drop(dispatch_guard);
+    let refreshed = {
+        let db = lock_db(&state.db)?;
+        let q = db::get_queue(&db, id)?.ok_or(AppError::NotFound)?;
+        let stats = db::queue_stats_for(&db, id)?;
+        decorate_queue(q, stats, now)
+    };
+    state.emit_queues();
+    state.notify_dispatch();
+    Ok((refreshed, stopped))
 }
 
 pub fn reorder_queues(state: &AppState, ids: &[String]) -> Result<(), AppError> {

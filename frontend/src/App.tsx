@@ -74,6 +74,7 @@ function Shell() {
   const [selectedQueueId, setSelectedQueueId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [queuePending, setQueuePending] = useState(false);
+  const [stopAllPending, setStopAllPending] = useState(false);
   const [globalPending, setGlobalPending] = useState(false);
   const [reorderingQueues, setReorderingQueues] = useState(false);
   const [clearPending, setClearPending] = useState(false);
@@ -132,6 +133,26 @@ function Shell() {
     }
   }, [activeQueue, queuePending, push, refresh]);
 
+  const stopAllInActiveQueue = useCallback(async () => {
+    if (!activeQueue || stopAllPending) return;
+    setStopAllPending(true);
+    try {
+      const res = await api.stopAllInQueue(activeQueue.id);
+      push(
+        res.stopped > 0
+          ? `Stopped ${res.stopped} active download${res.stopped === 1 ? '' : 's'} in “${activeQueue.name}” — queue stopped.`
+          : `“${activeQueue.name}” stopped — nothing was downloading.`,
+        'success',
+      );
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : 'Network error';
+      push(`Stop all failed: ${message}`, 'error');
+      if (!(err instanceof ApiError && err.status === 401)) void refresh();
+    } finally {
+      setStopAllPending(false);
+    }
+  }, [activeQueue, stopAllPending, push, refresh]);
+
   const reorderQueues = useCallback(
     async (ids: string[]) => {
       if (reorderingQueues) return;
@@ -151,6 +172,10 @@ function Shell() {
 
   const completedCount = useMemo(
     () => jobs.filter((j) => j.status === 'completed').length,
+    [jobs],
+  );
+  const activeDownloadCount = useMemo(
+    () => jobs.filter((j) => j.status === 'downloading').length,
     [jobs],
   );
 
@@ -289,6 +314,24 @@ function Shell() {
                   <Square className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
                 {queuePending ? 'Updating…' : activeQueueIsPaused ? 'Start queue' : 'Stop queue'}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={!activeQueue || stopAllPending || (activeDownloadCount === 0 && activeQueueIsPaused)}
+                onClick={() => void stopAllInActiveQueue()}
+                title={
+                  activeQueue
+                    ? `Stop all ${activeDownloadCount > 0 ? `${activeDownloadCount} active ` : ''}downloads in “${activeQueue.name}” instantly and stop the queue`
+                    : 'No active queue'
+                }
+              >
+                {stopAllPending ? (
+                  <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Square className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                {stopAllPending ? 'Stopping…' : `Stop all${activeDownloadCount > 0 ? ` (${activeDownloadCount})` : ''}`}
               </button>
               <button
                 type="button"

@@ -2310,6 +2310,64 @@ async fn queues_stopped_by_default_and_manual_job_start_override() {
 }
 
 #[tokio::test]
+async fn stop_all_pauses_active_downloads_and_clears_manual_starts() {
+    let env = TestEnv::new(None).await;
+    env.set_setting(json!({"maxConcurrent": 2})).await;
+    let j1 = env.create_uri(vec!["http://example.com/s1.bin"]).await;
+    let j2 = env.create_uri(vec!["http://example.com/s2.bin"]).await;
+    let j3 = env.create_uri(vec!["http://example.com/s3.bin"]).await;
+    env.dispatch().await;
+    assert_eq!(env.job(&j1.id).await.status, Status::Downloading);
+    assert_eq!(env.job(&j2.id).await.status, Status::Downloading);
+    assert_eq!(env.job(&j3.id).await.status, Status::Queued);
+
+    // Mark the waiting job as an explicit manual start before stopping all.
+    let (st, v, _) = env
+        .req(
+            Method::POST,
+            &format!("/api/jobs/{}/start-now", j3.id),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert!(env.db_job(&j3.id).await.manual_start);
+
+    let (st, v, _) = env
+        .req(
+            Method::POST,
+            "/api/queues/default/stop-all",
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["stopped"], 2);
+
+    assert_eq!(env.job(&j1.id).await.status, Status::Paused);
+    assert_eq!(env.job(&j2.id).await.status, Status::Paused);
+    assert_eq!(env.job(&j3.id).await.status, Status::Queued);
+    assert!(!env.db_job(&j3.id).await.manual_start);
+    assert!(env.fake.active_gids().is_empty());
+
+    let (_, v, _) = env.req(Method::GET, "/api/queues", None).await;
+    let list: Vec<Queue> = serde_json::from_value(v).unwrap();
+    let q = list.iter().find(|q| q.id == "default").unwrap();
+    assert!(q.paused);
+    assert_eq!(q.stats.active, 0);
+
+    // Nothing restarts automatically after stop-all.
+    env.dispatch().await;
+    assert_eq!(env.job(&j3.id).await.status, Status::Queued);
+    assert_eq!(env.job(&j1.id).await.status, Status::Paused);
+    assert!(env.fake.active_gids().is_empty());
+
+    // Unknown queue is a 404.
+    let (st, _, _) = env
+        .req(Method::POST, "/api/queues/nope/stop-all", Some(json!({})))
+        .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn manual_job_start_works_for_closed_window_queue_and_respects_caps() {
     let env = TestEnv::new(None).await;
     env.set_setting(json!({"maxConcurrent": 1})).await;

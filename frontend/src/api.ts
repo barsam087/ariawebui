@@ -103,6 +103,11 @@ export const api = {
     apiFetch<Queue>(`/api/queues/${encodeURIComponent(id)}/pause`, { method: 'POST', body: '{}' }),
   resumeQueueById: (id: string) =>
     apiFetch<Queue>(`/api/queues/${encodeURIComponent(id)}/resume`, { method: 'POST', body: '{}' }),
+  stopAllInQueue: (id: string) =>
+    apiFetch<{ ok: boolean; stopped: number }>(`/api/queues/${encodeURIComponent(id)}/stop-all`, {
+      method: 'POST',
+      body: '{}',
+    }),
   reorderQueues: (ids: string[]) =>
     apiFetch<{ ok: boolean }>('/api/queues/order', { method: 'PUT', body: JSON.stringify({ ids }) }),
   reorderQueueJobs: (queueId: string, ids: string[]) =>

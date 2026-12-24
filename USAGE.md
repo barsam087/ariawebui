@@ -165,7 +165,9 @@ enable-dht=true
 - **Top bar**: active queue name and status, **Clear completed** (asks for
   confirmation and can also remove files from disk) to remove completed
   downloads from the active queue, **Start queue / Stop queue** to start or
-  stop the active queue, and **Add download**. A banner offers
+  stop the active queue, **Stop all** to stop the queue and immediately pause
+  every actively downloading job in it (clearing per-job manual starts), and
+  **Add download**. A banner offers
   **Resume all** when the global queue pause is on, explains that individual
   downloads can still be started while the active queue is stopped, and warns
   when live updates disconnect.
@@ -331,6 +333,7 @@ All responses are JSON unless noted. Errors use
 | `GET/POST /api/queues` | List queues ordered by `position, id` / create `{name, maxConcurrent?, schedule?}` (`201`; duplicate name → `409`); new queues are created stopped (`paused: true`). |
 | `PATCH/DELETE /api/queues/{id}` | Patch `name` / `maxConcurrent` (`null` = inherit global) / `schedule` (`null` clears). Delete requires `?moveTo=<queueId>` while non-empty; Default queue → `409`. |
 | `POST /api/queues/{id}/pause\|resume` | Per-queue pause flag (body `{}`); running downloads keep going. |
+| `POST /api/queues/{id}/stop-all` | Stop the queue, clear its manual-start flags, and immediately pause every actively downloading job in it; returns `{ok, stopped}`. |
 | `PUT /api/queues/order` | `{"ids":[...]}` — permutation of all queue ids, rewrites dispatch order. |
 | `PUT /api/queues/{id}/order` | `{"ids":[...]}` — permutation of that queue's queued job ids. |
 | `PUT /api/queue/order` | Alias for `PUT /api/queues/default/order`. |
