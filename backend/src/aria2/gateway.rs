@@ -71,12 +71,48 @@ pub struct DlStatus {
     pub error_code: Option<String>,
     #[serde(default)]
     pub error_message: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_string_or_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub followed_by: Vec<String>,
     #[serde(default)]
-    pub followed_by: Option<String>,
+    pub following: Option<String>,
     #[serde(default)]
     pub belongs_to: Option<String>,
     #[serde(default)]
     pub verified_length: Option<String>,
+}
+
+/// aria2 reports `followedBy` as a list of GIDs. Accept a bare string too for
+/// older responses and stored fixtures.
+fn deserialize_string_or_vec<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+
+    let value = Option::<OneOrMany>::deserialize(deserializer)?;
+    Ok(match value {
+        None => Vec::new(),
+        Some(OneOrMany::One(s)) => {
+            if s.is_empty() {
+                Vec::new()
+            } else {
+                vec![s]
+            }
+        }
+        Some(OneOrMany::Many(v)) => v
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<String>>(),
+    })
 }
 
 impl DlStatus {
@@ -127,6 +163,19 @@ impl DlStatus {
         self.seeder.as_deref() == Some("true")
     }
 
+    /// First non-empty GID this download generated (magnet metadata -> torrent).
+    pub fn followed_by_gid(&self) -> Option<&str> {
+        self.followed_by
+            .iter()
+            .map(String::as_str)
+            .find(|s| !s.is_empty())
+    }
+
+    /// Reverse link: parent metadata download GID for a generated download.
+    pub fn following_gid(&self) -> Option<&str> {
+        self.following.as_deref().filter(|s| !s.is_empty())
+    }
+
     pub fn error_code_i64(&self) -> Option<i64> {
         self.error_code.as_deref().and_then(|v| v.parse().ok())
     }
@@ -170,6 +219,7 @@ pub const STATUS_KEYS: &[&str] = &[
     "errorCode",
     "errorMessage",
     "followedBy",
+    "following",
     "belongsTo",
     "verifiedLength",
 ];
@@ -398,7 +448,8 @@ mod tests {
             "downloadSpeed": "10", "uploadSpeed": "2", "connections": "4", "seeder": "false",
             "files": [{"index":"1","path":"/downloads/dir/ubuntu.iso","length":"100","completedLength":"50","selected":"true"}],
             "bittorrent": {"info": {"name": "Ubuntu 24.04"}},
-            "followedBy": "def"
+            "followedBy": ["def", "ghi"],
+            "following": "parent"
         });
         let d: DlStatus = serde_json::from_value(v).unwrap();
         assert_eq!(d.total_length(), 100);
@@ -407,7 +458,13 @@ mod tests {
         assert_eq!(d.connections(), 4);
         assert!(!d.is_seeder());
         assert_eq!(d.display_name().as_deref(), Some("Ubuntu 24.04"));
-        assert_eq!(d.followed_by.as_deref(), Some("def"));
+        assert_eq!(d.followed_by, ["def", "ghi"]);
+        assert_eq!(d.followed_by_gid(), Some("def"));
+        assert_eq!(d.following_gid(), Some("parent"));
+
+        // Older/string-shaped followedBy is still accepted.
+        let legacy: DlStatus = serde_json::from_value(json!({"followedBy": "def"})).unwrap();
+        assert_eq!(legacy.followed_by_gid(), Some("def"));
 
         let only_file: DlStatus = serde_json::from_value(json!({
             "files": [{"path": "/downloads/foo.bin"}]

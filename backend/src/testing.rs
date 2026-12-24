@@ -230,9 +230,9 @@ impl FakeAria2 {
     pub fn set_followed_by(&self, gid: &str, followed_by: &str) {
         let mut st = self.inner.lock().unwrap();
         if let Some(d) = st.active.get_mut(gid) {
-            d.followed_by = Some(followed_by.to_string());
+            d.followed_by = vec![followed_by.to_string()];
         } else if let Some(d) = st.waiting.iter_mut().find(|d| d.gid() == Some(gid)) {
-            d.followed_by = Some(followed_by.to_string());
+            d.followed_by = vec![followed_by.to_string()];
         }
     }
 }
