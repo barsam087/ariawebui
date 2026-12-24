@@ -204,7 +204,7 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
   ).length;
 
   return (
-    <section className="panel overflow-hidden" aria-label="Downloads">
+    <section className="panel" aria-label="Downloads">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3.5 sm:px-5">
         <div className="min-w-0">
           <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
@@ -337,7 +337,7 @@ export function DownloadsTable({ jobs, queues, activeQueue, queueNames, onAddDow
         </div>
       </div>
 
-      <div className="overflow-x-auto">
+      <div className={`overflow-x-auto ${orderedJobs.length > 0 ? 'rounded-b-xl' : ''}`}>
         <table className="w-full min-w-[1000px] table-fixed border-collapse text-left">
           <colgroup>
             {columns.map((id) => {
