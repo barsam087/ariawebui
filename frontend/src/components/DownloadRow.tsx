@@ -141,12 +141,12 @@ function sourceInfo(job: Job): { text: string; full: string; icon: ReactNode } {
 }
 
 const CELL_CLASS: Record<ColumnId, string> = {
-  type: 'px-3 py-3 align-middle',
-  name: 'px-3 py-3 align-middle',
-  progress: 'px-3 py-3 align-middle',
-  source: 'px-3 py-3 align-middle',
-  download: 'px-3 py-3 align-middle',
-  upload: 'px-3 py-3 align-middle',
+  type: 'overflow-hidden px-3 py-3 align-middle',
+  name: 'overflow-hidden px-3 py-3 align-middle',
+  progress: 'overflow-hidden px-3 py-3 align-middle',
+  source: 'overflow-hidden px-3 py-3 align-middle',
+  download: 'overflow-hidden px-3 py-3 align-middle',
+  upload: 'overflow-hidden px-3 py-3 align-middle',
   actions: 'px-2 py-3 align-middle',
 };
 

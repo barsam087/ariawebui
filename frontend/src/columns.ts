@@ -19,11 +19,12 @@ export interface ColumnDef {
 export const COLUMNS: ColumnDef[] = [
   { id: 'type', label: 'Type', width: 102 },
   { id: 'name', label: 'Filename' },
-  { id: 'progress', label: 'Progress', width: 134 },
+  { id: 'progress', label: 'Progress', width: 150 },
   { id: 'source', label: 'Source' },
   { id: 'download', label: 'Download', width: 112 },
   { id: 'upload', label: 'Upload', width: 102 },
-  { id: 'actions', label: 'Actions', width: 136 },
+  // Fits move up/down + start/stop/delete/details for queued rows without spilling into Upload.
+  { id: 'actions', label: 'Actions', width: 200 },
 ];
 
 export const DEFAULT_COLUMN_ORDER: ColumnId[] = COLUMNS.map((c) => c.id);
