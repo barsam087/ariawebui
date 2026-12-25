@@ -3,10 +3,12 @@ use crate::db;
 use crate::errors::lock_db;
 use crate::models::{Job, Settings, Status};
 use crate::services::jobs::{
-    FailureTransition, apply_dl_progress, apply_settings_to_aria2, fail_with_retry,
+    FailureTransition, TargetFileState, apply_dl_progress, apply_settings_to_aria2,
+    existing_target_state, fail_with_retry, mark_completed, requeue_existing_file,
 };
 use crate::state::AppState;
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
 /// Reconciles DB-tracked jobs against an aria2 snapshot. Pure so the matrix can be
@@ -18,6 +20,21 @@ pub fn plan_reconcile(
     stopped: &[DlStatus],
     settings: &Settings,
     now: i64,
+) -> Vec<Job> {
+    plan_reconcile_in(jobs, active, waiting, stopped, settings, now, None)
+}
+
+/// Like `plan_reconcile`, but also lets duplicate-file (`errorCode` 13) stopped
+/// downloads inspect the filesystem under `download_dir` to mark already-complete
+/// files Completed or requeue partial ones for an overwrite/resume.
+pub fn plan_reconcile_in(
+    jobs: &[Job],
+    active: &[DlStatus],
+    waiting: &[DlStatus],
+    stopped: &[DlStatus],
+    settings: &Settings,
+    now: i64,
+    download_dir: Option<&Path>,
 ) -> Vec<Job> {
     let mut active_map: HashMap<&str, &DlStatus> = HashMap::new();
     for d in active.iter().chain(waiting.iter()).chain(stopped.iter()) {
@@ -151,9 +168,44 @@ pub fn plan_reconcile(
                         .clone()
                         .filter(|m| !m.is_empty())
                         .unwrap_or_else(|| "download failed".into());
-                    match fail_with_retry(&mut j, code, Some(message), Some(st), settings, now) {
-                        Ok(FailureTransition::Retried) | Ok(FailureTransition::Failed) => {}
-                        Err(_) => continue,
+                    let existing = if code == Some(13) {
+                        download_dir.map(|dir| existing_target_state(dir, &j, Some(d)))
+                    } else {
+                        None
+                    };
+                    match existing {
+                        Some(TargetFileState::Complete(total)) => {
+                            let total = total.max(d.total_length()).max(j.total_length);
+                            mark_completed(&mut j, total, Some("complete"), now);
+                        }
+                        Some(TargetFileState::Partial) => {
+                            match requeue_existing_file(&mut j, settings, now) {
+                                Ok(true) => {}
+                                _ => match fail_with_retry(
+                                    &mut j,
+                                    code,
+                                    Some(message),
+                                    Some(st),
+                                    settings,
+                                    now,
+                                ) {
+                                    Ok(FailureTransition::Retried)
+                                    | Ok(FailureTransition::Failed) => {}
+                                    Err(_) => continue,
+                                },
+                            }
+                        }
+                        _ => match fail_with_retry(
+                            &mut j,
+                            code,
+                            Some(message),
+                            Some(st),
+                            settings,
+                            now,
+                        ) {
+                            Ok(FailureTransition::Retried) | Ok(FailureTransition::Failed) => {}
+                            Err(_) => continue,
+                        },
                     }
                 }
             }
@@ -236,7 +288,15 @@ pub async fn reconcile_on_boot(state: &Arc<AppState>) {
         };
         let jobs = db::list_jobs(&db, None).unwrap_or_default();
         let settings = db::get_settings(&db).unwrap_or_default();
-        let mut updates = plan_reconcile(&jobs, &active, &waiting, &stopped, &settings, now);
+        let mut updates = plan_reconcile_in(
+            &jobs,
+            &active,
+            &waiting,
+            &stopped,
+            &settings,
+            now,
+            Some(&state.config.download_dir),
+        );
         for j in &mut updates {
             let auto_retried = jobs
                 .iter()
@@ -411,6 +471,61 @@ mod tests {
         assert_eq!(out[0].aria2_status, None);
         assert_eq!(out[0].error_code, None);
         assert_eq!(out[0].error_message, None);
+        assert_eq!(out[0].finished_at, None);
+    }
+
+    #[test]
+    fn stopped_error_existing_complete_file_marks_completed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.bin");
+        std::fs::write(&path, vec![7u8; 100]).unwrap();
+        let mut job = base_job(Status::Downloading, Some("g1"));
+        job.options.insert("out".into(), json!("a.bin"));
+        job.total_length = 100;
+        let stopped = vec![dl(json!({
+            "gid":"g1","status":"error","errorCode":"13",
+            "errorMessage":"File exists, but a control file does not exist",
+            "totalLength":"100",
+            "files":[{"path": path.to_string_lossy(), "length":"100"}]
+        }))];
+        let settings = Settings {
+            max_retries: 0,
+            ..Default::default()
+        };
+        let out = plan_reconcile_in(&[job], &[], &[], &stopped, &settings, 99, Some(tmp.path()));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].status, Status::Completed);
+        assert_eq!(out[0].aria2_gid, None);
+        assert_eq!(out[0].total_length, 100);
+        assert_eq!(out[0].completed_length, 100);
+        assert_eq!(out[0].error_code, None);
+        assert_eq!(out[0].finished_at, Some(99));
+    }
+
+    #[test]
+    fn stopped_error_existing_partial_file_requeues_without_failing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.bin");
+        std::fs::write(&path, vec![7u8; 40]).unwrap();
+        let mut job = base_job(Status::Downloading, Some("g1"));
+        job.options.insert("out".into(), json!("a.bin"));
+        job.total_length = 100;
+        let stopped = vec![dl(json!({
+            "gid":"g1","status":"error","errorCode":"13",
+            "errorMessage":"File exists, but a control file does not exist",
+            "totalLength":"100",
+            "files":[{"path": path.to_string_lossy(), "length":"100"}]
+        }))];
+        let settings = Settings {
+            max_retries: 0,
+            ..Default::default()
+        };
+        let out = plan_reconcile_in(&[job], &[], &[], &stopped, &settings, 99, Some(tmp.path()));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].status, Status::Queued);
+        assert_eq!(out[0].aria2_gid, None);
+        assert_eq!(out[0].retry_count, 1);
+        assert_eq!(out[0].error_code, None);
         assert_eq!(out[0].finished_at, None);
     }
 

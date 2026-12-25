@@ -410,6 +410,7 @@ curl -H 'Content-Type: application/json' -d '{}' \
 | A scheduled job did not start at the exact second | It becomes `queued` on time, but automatic starts require an open queue (started and inside any schedule window), free queue/global slots, and the global queue not paused. New queues start stopped: press **Start queue**, or press **Start** on that individual job to run it anyway. |
 | Torrent shows no peers | Outbound peer traffic works without extra config; uncomment the BT port lines in `docker-compose.yml` for inbound peers and set `listen-port`/`dht-listen-port` in `/config/aria2.conf`. |
 | Failed or stalled download | Automatic retries re-queue it up to **Settings -> Max retries** times (default 3). If it still fails, expand the row for aria2's `errorCode` and `errorMessage`; fix the source (e.g. 404/dead URL) and press **Start** (Retry), which resets the retry counter. Set Max retries to `0` to disable automatic retries. |
+| Download fails with "file already exists" / creates `name.1.bin` | Re-adding a job whose target file is already in the download folder resumes or overwrites that file in place. A file that is already complete is marked **Completed** (even on a duplicate download); a partial file resumes automatically instead of failing or creating a renamed `.1` copy. No manual cleanup is needed unless you want a fresh download, in which case delete the job with "also delete files" first. |
 | Need to start over | `docker compose down`, delete `./config` (and optionally `./downloads`), `docker compose up -d`. |
 
 ---
@@ -429,6 +430,7 @@ curl -H 'Content-Type: application/json' -d '{}' \
   continue to completion. Stopping a queue behaves the same way. Individual
   jobs can still be started with their own play button (unless the global queue
   pause is on), and the per-job Pause action stops one running download.
+- **Existing files and duplicate downloads**: every submission passes per-download `continue=true`, `allow-overwrite=true`, and `auto-file-renaming=false`, so an existing target file is resumed or overwritten in place rather than failing with aria2 `errorCode` 13 or creating `.1` renamed copies. When aria2 still reports `errorCode` 13, the poller/boot reconcile checks the target file(s) under the download directory: a complete file (size matches aria2's reported length) marks the job **Completed**; a partial file is re-queued for an in-place resume (one bounded special attempt is allowed even with **Max retries** = `0`). A re-queued job with a known persisted `totalLength` is also completed directly by the dispatcher if the file on disk already has that size.
 - **Failed and stalled downloads**: when a download fails (aria2 error, GID
   disappears, submission fails, or reconcile reports an error) and the job has
   used fewer than **Max retries** (Settings, default 3, `0` disables), it is

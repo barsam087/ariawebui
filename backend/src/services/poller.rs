@@ -3,7 +3,8 @@ use crate::db;
 use crate::errors::lock_db;
 use crate::models::{Job, LiveProgress, Settings, Status};
 use crate::services::jobs::{
-    FailureTransition, apply_dl_progress, fail_with_retry, live_from_dl, now_epoch,
+    FailureTransition, TargetFileState, apply_dl_progress, existing_target_state, fail_with_retry,
+    live_from_dl, mark_completed, now_epoch, requeue_existing_file,
 };
 use crate::state::AppState;
 use rusqlite::Connection;
@@ -236,26 +237,75 @@ pub async fn poll_once(state: &Arc<AppState>) {
                     .clone()
                     .filter(|m| !m.is_empty())
                     .unwrap_or_else(|| "download failed".into());
-                let ok = finalize(
-                    state,
-                    &job.id,
-                    &gid,
-                    new_gid.as_deref(),
-                    |j, db, settings| {
-                        apply_dl_progress(j, &dl, now);
-                        if let Ok(FailureTransition::Retried) = fail_with_retry(
-                            j,
-                            error_code,
-                            Some(error_message),
-                            Some("error"),
-                            settings,
-                            now,
-                        ) && let Ok(pos) = db::next_position_append(db, &j.queue_id)
-                        {
-                            j.position = pos;
-                        }
-                    },
-                );
+                let existing = if error_code == Some(13) {
+                    Some(existing_target_state(
+                        &state.config.download_dir,
+                        &job,
+                        Some(&dl),
+                    ))
+                } else {
+                    None
+                };
+                let ok = match existing {
+                    Some(TargetFileState::Complete(total)) => {
+                        finalize(state, &job.id, &gid, new_gid.as_deref(), |j, _, _| {
+                            apply_dl_progress(j, &dl, now);
+                            let total = total.max(dl.total_length()).max(j.total_length);
+                            mark_completed(j, total, Some("complete"), now);
+                        })
+                    }
+                    Some(TargetFileState::Partial) => {
+                        finalize(
+                            state,
+                            &job.id,
+                            &gid,
+                            new_gid.as_deref(),
+                            |j, db, settings| {
+                                apply_dl_progress(j, &dl, now);
+                                match requeue_existing_file(j, settings, now) {
+                                    Ok(true) => {}
+                                    _ => {
+                                        if let Ok(FailureTransition::Retried) = fail_with_retry(
+                                            j,
+                                            error_code,
+                                            Some(error_message.clone()),
+                                            Some("error"),
+                                            settings,
+                                            now,
+                                        ) {
+                                            // position appended below
+                                        }
+                                    }
+                                }
+                                if j.status == Status::Queued
+                                    && let Ok(pos) = db::next_position_append(db, &j.queue_id)
+                                {
+                                    j.position = pos;
+                                }
+                            },
+                        )
+                    }
+                    _ => finalize(
+                        state,
+                        &job.id,
+                        &gid,
+                        new_gid.as_deref(),
+                        |j, db, settings| {
+                            apply_dl_progress(j, &dl, now);
+                            if let Ok(FailureTransition::Retried) = fail_with_retry(
+                                j,
+                                error_code,
+                                Some(error_message),
+                                Some("error"),
+                                settings,
+                                now,
+                            ) && let Ok(pos) = db::next_position_append(db, &j.queue_id)
+                            {
+                                j.position = pos;
+                            }
+                        },
+                    ),
+                };
                 if ok {
                     slot_freed = true;
                 }

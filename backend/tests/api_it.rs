@@ -295,6 +295,69 @@ async fn errors_are_recorded_and_retry_resubmits() {
 }
 
 #[tokio::test]
+async fn duplicate_existing_file_completes_or_resumes_instead_of_failing() {
+    let env = TestEnv::new().await;
+    env.set_setting(json!({"maxRetries": 0})).await;
+
+    // A complete file on disk: aria2's duplicate-file error finishes the job.
+    let complete_path = env.state.config.download_dir.join("existing-complete.bin");
+    std::fs::write(&complete_path, vec![1u8; 100]).unwrap();
+    let complete = env
+        .create_uri(vec!["http://example.com/existing-complete.bin"])
+        .await;
+    env.dispatch().await;
+    match &env.fake.add_calls()[0] {
+        FakeCall::AddUri { opts, .. } => {
+            assert_eq!(opts["allow-overwrite"], "true");
+            assert_eq!(opts["auto-file-renaming"], "false");
+            assert_eq!(opts["continue"], "true");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    env.fake.set_progress("gid1", 100, 100, 0, 0);
+    env.fake
+        .fail("gid1", 13, "File exists, but a control file does not exist");
+    env.poll().await;
+    let done = env.job(&complete.id).await;
+    assert_eq!(done.status, Status::Completed);
+    assert_eq!(done.total_length, 100);
+    assert_eq!(done.completed_length, 100);
+    assert_eq!(done.error_code, None);
+    assert_eq!(done.aria2_gid, None);
+
+    // A partial file on disk: requeue (even with auto-retry disabled) and
+    // resubmit with the in-place resume/overwrite options.
+    let partial_path = env.state.config.download_dir.join("existing-partial.bin");
+    std::fs::write(&partial_path, vec![2u8; 40]).unwrap();
+    let partial = env
+        .create_uri(vec!["http://example.com/existing-partial.bin"])
+        .await;
+    env.dispatch().await;
+    let gid = env.db_job(&partial.id).await.aria2_gid.unwrap();
+    env.fake.set_progress(&gid, 100, 40, 0, 0);
+    env.fake
+        .fail(&gid, 13, "File exists, but a control file does not exist");
+    env.poll().await;
+    let queued = env.db_job(&partial.id).await;
+    assert_eq!(queued.status, Status::Queued);
+    assert_eq!(queued.retry_count, 1);
+    assert_eq!(queued.aria2_gid, None);
+    assert_eq!(queued.error_code, None);
+    assert_eq!(queued.error_message, None);
+
+    env.dispatch().await;
+    assert_eq!(env.job(&partial.id).await.status, Status::Downloading);
+    match env.fake.add_calls().into_iter().last().unwrap() {
+        FakeCall::AddUri { opts, .. } => {
+            assert_eq!(opts["allow-overwrite"], "true");
+            assert_eq!(opts["auto-file-renaming"], "false");
+            assert_eq!(opts["continue"], "true");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn auto_retry_failed_download_up_to_max_retries() {
     let env = TestEnv::new().await;
     env.set_setting(json!({"maxRetries": 2})).await;
