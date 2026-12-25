@@ -78,6 +78,203 @@ pub enum FailureTransition {
     Retried,
 }
 
+/// Classification of a job's intended target file(s) on disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetFileState {
+    Missing,
+    /// Some bytes are present but the file is not known to be complete.
+    Partial,
+    /// Every target file exists with the expected final size (total bytes, or
+    /// the on-disk total when aria2 did not report per-file lengths).
+    Complete(u64),
+}
+
+/// Resolve the single-file target path for a job when it can be inferred
+/// before aria2 reports its file list (explicit `out`, resolved `name`, or the
+/// URI basename). Multi-file torrent/metalink jobs rely on aria2's `files`.
+pub fn job_target_path(download_dir: &Path, job: &Job) -> Option<PathBuf> {
+    let name = job
+        .options
+        .get("out")
+        .and_then(|v| v.as_str())
+        .filter(|s| validate_basename(s))
+        .map(str::to_string)
+        .or_else(|| {
+            if matches!(job.kind, Kind::Torrent | Kind::Metalink) {
+                return None;
+            }
+            job.name
+                .as_deref()
+                .filter(|s| validate_basename(s))
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            if !matches!(job.kind, Kind::Uri | Kind::Magnet) {
+                return None;
+            }
+            job.uris.as_ref()?.first().and_then(|u| uri_basename(u))
+        })?;
+    let path = download_dir.join(&job.dir).join(name);
+    path.starts_with(download_dir).then_some(path)
+}
+
+fn uri_basename(uri: &str) -> Option<String> {
+    let lower = uri.to_ascii_lowercase();
+    if !["http://", "https://", "ftp://", "sftp://"]
+        .iter()
+        .any(|p| lower.starts_with(p))
+    {
+        return None;
+    }
+    let clean = uri
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(uri)
+        .trim_end_matches('/');
+    let base = clean.rsplit('/').next()?;
+    validate_basename(base).then(|| base.to_string())
+}
+
+/// Inspect the filesystem for a job's target file(s). If aria2 reported its
+/// file list, use those paths/lengths (filtering unselected torrent files);
+/// otherwise fall back to the intended path from job options/name/URI and the
+/// expected total length from aria2 or the DB.
+pub fn existing_target_state(
+    download_dir: &Path,
+    job: &Job,
+    dl: Option<&DlStatus>,
+) -> TargetFileState {
+    let mut candidates: Vec<(PathBuf, u64)> = Vec::new();
+    if let Some(d) = dl {
+        let selected: Vec<&crate::aria2::gateway::FileStatus> = d
+            .files
+            .iter()
+            .filter(|f| f.selected.as_deref() != Some("false"))
+            .filter(|f| f.path.as_deref().is_some_and(|p| !p.is_empty()))
+            .collect();
+        let all_have_lengths = !selected.is_empty()
+            && selected.iter().all(|f| {
+                f.length
+                    .as_deref()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .is_some()
+            });
+        if all_have_lengths {
+            for f in &selected {
+                let Some(path) = f.path.as_deref() else {
+                    continue;
+                };
+                let Some(len) = f.length.as_deref().and_then(|s| s.parse::<u64>().ok()) else {
+                    continue;
+                };
+                let pb = PathBuf::from(path);
+                if pb.starts_with(download_dir) {
+                    candidates.push((pb, len));
+                }
+            }
+        } else if selected.len() == 1
+            && d.total_length() > 0
+            && let Some(path) = selected[0].path.as_deref()
+        {
+            let pb = PathBuf::from(path);
+            if pb.starts_with(download_dir) {
+                candidates.push((pb, d.total_length()));
+            }
+        }
+    }
+    if candidates.is_empty() {
+        let expected = dl
+            .map(|d| d.total_length())
+            .unwrap_or(0)
+            .max(job.total_length);
+        if let Some(path) = job_target_path(download_dir, job) {
+            candidates.push((path, expected));
+        }
+    }
+    if candidates.is_empty() {
+        return TargetFileState::Missing;
+    }
+    let mut any_exists = false;
+    let mut all_complete = true;
+    let mut total = 0u64;
+    for (path, expected) in candidates {
+        match std::fs::metadata(&path) {
+            Ok(meta) if meta.is_file() => {
+                any_exists = true;
+                let len = meta.len();
+                total = total.saturating_add(len);
+                if expected == 0 || len != expected {
+                    all_complete = false;
+                }
+            }
+            _ => all_complete = false,
+        }
+    }
+    if !any_exists {
+        TargetFileState::Missing
+    } else if all_complete {
+        TargetFileState::Complete(total)
+    } else {
+        TargetFileState::Partial
+    }
+}
+
+/// Mark a job completed (clearing live/error state and recording final sizes).
+pub fn mark_completed(job: &mut Job, total: u64, aria2_status: Option<&str>, now: i64) {
+    job.status = Status::Completed;
+    job.aria2_gid = None;
+    job.aria2_status = aria2_status.map(str::to_string);
+    job.manual_start = false;
+    job.paused_by_rule = false;
+    if total > 0 {
+        job.total_length = total;
+        job.completed_length = total;
+    } else {
+        job.completed_length = job.total_length.max(job.completed_length);
+    }
+    job.error_code = None;
+    job.error_message = None;
+    job.finished_at = Some(now);
+    job.updated_at = now;
+}
+
+/// Re-queue a job whose aria2 error was "file already exists" but whose target
+/// file is only partial, so the dispatcher resumes/overwrites it through the
+/// internal allow-overwrite/auto-file-renaming=false options. This consumes one
+/// slot of the retry budget (at least one attempt is allowed even when
+/// automatic retries are disabled) to avoid looping forever. Returns `false`
+/// when the budget is exhausted so the caller can fall back to `fail_with_retry`.
+pub fn requeue_existing_file(
+    job: &mut Job,
+    settings: &Settings,
+    now: i64,
+) -> Result<bool, AppError> {
+    if job.retry_count >= settings.max_retries.max(1) {
+        return Ok(false);
+    }
+    let failed = next_status(job.status, Action::Fail)?;
+    job.status = failed;
+    job.aria2_gid = None;
+    job.aria2_status = Some("error".into());
+    job.manual_start = false;
+    job.paused_by_rule = false;
+    job.finished_at = Some(now);
+    let queued = next_status(Status::Failed, Action::Retry)?;
+    job.status = queued;
+    job.retry_count = job.retry_count.saturating_add(1);
+    job.aria2_gid = None;
+    job.aria2_status = None;
+    job.error_code = None;
+    job.error_message = None;
+    job.started_at = None;
+    job.finished_at = None;
+    job.total_length = 0;
+    job.completed_length = 0;
+    job.seeder = false;
+    job.updated_at = now;
+    Ok(true)
+}
+
 /// Move a job to `Failed` via `next_status` and, when the configured automatic
 /// retry budget allows, immediately transition it back to `Queued`. Clears the
 /// failed aria2 GID/error state and resets progress so it is resubmitted from
@@ -992,6 +1189,12 @@ pub fn job_to_aria2_options(state: &AppState, job: &Job) -> Map<String, Value> {
             opts.insert(aria_key.to_string(), v.clone());
         }
     }
+    // Internal per-download safety options (not client-configurable): resume
+    // partial files in place and overwrite mismatched files instead of failing
+    // with a duplicate-file error or creating `.1` renamed copies.
+    opts.insert("continue".into(), Value::String("true".into()));
+    opts.insert("allow-overwrite".into(), Value::String("true".into()));
+    opts.insert("auto-file-renaming".into(), Value::String("false".into()));
     opts
 }
 
@@ -1099,6 +1302,70 @@ mod tests {
                 "{from:?} {action:?}"
             );
         }
+    }
+
+    #[test]
+    fn existing_target_state_classifies_complete_partial_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut job = Job::new_defaults("j1".into(), Kind::Uri, 1);
+        job.options.insert("out".into(), json!("movie.bin"));
+        job.total_length = 100;
+        let path = dir.join("movie.bin");
+        assert_eq!(
+            existing_target_state(dir, &job, None),
+            TargetFileState::Missing
+        );
+        std::fs::write(&path, vec![0u8; 40]).unwrap();
+        assert_eq!(
+            existing_target_state(dir, &job, None),
+            TargetFileState::Partial
+        );
+        let dl: DlStatus = serde_json::from_value(json!({
+            "totalLength": "100",
+            "files": [{"path": path.to_string_lossy(), "length": "100"}]
+        }))
+        .unwrap();
+        assert_eq!(
+            existing_target_state(dir, &job, Some(&dl)),
+            TargetFileState::Partial
+        );
+        std::fs::write(&path, vec![0u8; 100]).unwrap();
+        assert_eq!(
+            existing_target_state(dir, &job, None),
+            TargetFileState::Complete(100)
+        );
+        assert_eq!(
+            existing_target_state(dir, &job, Some(&dl)),
+            TargetFileState::Complete(100)
+        );
+        // A file larger than the expected size is not complete; aria2 will overwrite it.
+        std::fs::write(&path, vec![0u8; 150]).unwrap();
+        assert_eq!(
+            existing_target_state(dir, &job, None),
+            TargetFileState::Partial
+        );
+    }
+
+    #[test]
+    fn existing_partial_requeue_needs_no_retry_budget_once() {
+        let mut job = Job::new_defaults("j1".into(), Kind::Uri, 1);
+        job.status = Status::Downloading;
+        job.aria2_gid = Some("g1".into());
+        job.total_length = 100;
+        job.completed_length = 40;
+        let settings = Settings::default(); // max_retries = 0
+        assert!(requeue_existing_file(&mut job, &settings, 9).unwrap());
+        assert_eq!(job.status, Status::Queued);
+        assert_eq!(job.retry_count, 1);
+        assert_eq!(job.aria2_gid, None);
+        assert_eq!(job.total_length, 0);
+        assert_eq!(job.completed_length, 0);
+        assert_eq!(job.error_code, None);
+        assert!(
+            !requeue_existing_file(&mut job, &settings, 10).unwrap(),
+            "the special requeue is bounded even with automatic retries disabled"
+        );
     }
 
     #[test]

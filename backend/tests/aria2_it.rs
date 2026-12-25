@@ -241,6 +241,80 @@ async fn real_aria2_add_complete_file_and_record_404() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_aria2_existing_complete_and_partial_files_do_not_duplicate() {
+    if !aria2c_available() {
+        eprintln!(
+            "skipping real_aria2_existing_complete_and_partial_files_do_not_duplicate: aria2c not on PATH"
+        );
+        return;
+    }
+    let server = FileServer::start(SlowSpec {
+        chunks: 4,
+        delay_ms: 5,
+    })
+    .await;
+    let fx = start_fixture().await;
+    let expected: Vec<u8> = (0..FAST_SIZE).map(expected_byte).collect();
+
+    // Pre-existing complete file.
+    let complete_path = fx.state.config.download_dir.join("dup-complete.bin");
+    std::fs::write(&complete_path, &expected).unwrap();
+    let complete = create_uri(&fx.state, &server.url("/dup-complete.bin"), "");
+    dispatcher::dispatch_loop(&fx.state).await;
+    let done = poll_until(
+        &fx.state,
+        &complete.id,
+        "completion of existing complete dup-complete.bin",
+        Duration::from_secs(20),
+        |j| j.status == Status::Completed,
+    )
+    .await;
+    assert_eq!(done.completed_length, FAST_SIZE as u64);
+    assert_eq!(std::fs::read(&complete_path).unwrap(), expected);
+    assert!(
+        !fx.state
+            .config
+            .download_dir
+            .join("dup-complete.1.bin")
+            .exists(),
+        "must not create a renamed duplicate"
+    );
+
+    // Pre-existing partial file: resumes in place, no `.1` duplicate.
+    let partial_path = fx.state.config.download_dir.join("dup-partial.bin");
+    std::fs::write(&partial_path, &expected[..50_000]).unwrap();
+    let partial = create_uri(&fx.state, &server.url("/dup-partial.bin"), "");
+    dispatcher::dispatch_loop(&fx.state).await;
+    let done = poll_until(
+        &fx.state,
+        &partial.id,
+        "completion of existing partial dup-partial.bin",
+        Duration::from_secs(20),
+        |j| j.status == Status::Completed,
+    )
+    .await;
+    assert_eq!(done.completed_length, FAST_SIZE as u64);
+    assert_eq!(std::fs::read(&partial_path).unwrap(), expected);
+    assert!(
+        !fx.state
+            .config
+            .download_dir
+            .join("dup-partial.1.bin")
+            .exists(),
+        "must not create a renamed duplicate"
+    );
+    assert!(
+        server
+            .ranges
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(p, start)| p == "/dup-partial.bin" && *start > 0),
+        "partial existing file must resume with a Range request"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_aria2_pause_resume_stops_progress_and_cancel_cleans_gid() {
     if !aria2c_available() {
         eprintln!(

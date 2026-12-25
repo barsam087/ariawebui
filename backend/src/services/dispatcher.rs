@@ -3,7 +3,8 @@ use crate::db;
 use crate::errors::lock_db;
 use crate::models::{Job, Kind, Status};
 use crate::services::jobs::{
-    FailureTransition, fail_with_retry, job_to_aria2_options, now_epoch, read_upload_base64,
+    FailureTransition, TargetFileState, existing_target_state, fail_with_retry,
+    job_to_aria2_options, mark_completed, now_epoch, read_upload_base64,
 };
 use crate::services::queues::{queue_next_change_at, queue_open};
 use crate::state::AppState;
@@ -110,6 +111,36 @@ pub async fn dispatch_loop(state: &Arc<AppState>) {
             break;
         };
         let now = now_epoch();
+
+        // A requeued job that remembers its total size can finish immediately
+        // when the target file already exists on disk with the final length.
+        if job.aria2_gid.is_none()
+            && job.total_length > 0
+            && let TargetFileState::Complete(total) =
+                existing_target_state(&state.config.download_dir, &job, None)
+        {
+            let updated = {
+                let Ok(db) = lock_db(&state.db) else {
+                    break;
+                };
+                match db::get_job(&db, &job.id) {
+                    Ok(Some(mut j)) if j.status == Status::Queued && j.aria2_gid.is_none() => {
+                        mark_completed(&mut j, total, Some("complete"), now);
+                        if db::update_job(&db, &j).is_ok() {
+                            Some(j)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(j) = updated {
+                state.emit_job(&j);
+                state.emit_overview();
+                continue;
+            }
+        }
 
         if let Some(gid) = job.aria2_gid.clone() {
             // This job was paused inside aria2 while queued; it only needs unpausing.
